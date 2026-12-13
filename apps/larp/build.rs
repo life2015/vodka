@@ -29,6 +29,7 @@ use std::time::SystemTime;
 
 #[path = "build_support/shader_output.rs"]
 mod shader_output;
+include!("../../crates/larp-gpu/src/retired_shaders.rs");
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -212,7 +213,8 @@ fn replacements() {
         else {
             continue;
         };
-        if !matches!(kind, "hlsl" | "views" | "interface") {
+        // Match the release packager. Retired replacements are never used.
+        if RETIRED.contains(&name) || !matches!(kind, "hlsl" | "views" | "interface") {
             continue;
         }
         let Some(profile) = profile(name) else {
