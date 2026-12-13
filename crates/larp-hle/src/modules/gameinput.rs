@@ -31,6 +31,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
+mod bt_haptics;
 mod feedback;
 mod haptics;
 pub(crate) mod menumouse;
@@ -1588,6 +1589,8 @@ impl Hub {
             (pads, ps_slots, keys, scripted)
         };
         auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
+        // Query the title only on the input thread, never inside WASAPI.
+        haptics::observe_menu(!reports.is_empty());
         {
             let mut targets = lock(&self.motor_targets);
             if mode == playstation::Mode::Native {
