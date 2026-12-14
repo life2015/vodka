@@ -1,0 +1,6 @@
+*.cmd text eol=crlf
+RTX40MFG-UI.ini text eol=crlf
+settings.ini text eol=lf
+bindings.ini text eol=lf
+*.json text eol=crlf
+Start-XeMfg.ps1 text eol=lf

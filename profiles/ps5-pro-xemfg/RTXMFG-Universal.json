@@ -1,0 +1,10 @@
+{
+  "mode": "follow",
+  "followGame": true,
+  "multiplier": 2,
+  "xemfgStandalone": 1,
+  "xemfgFrames": 3,
+  "xemfgDynamic": 0,
+  "xemfgStreamline": 0,
+  "xemfgTargetAsCap": 0
+}

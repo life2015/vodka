@@ -1,5 +1,9 @@
 # VODKA
 
+> **life2015 · [Personal play profile / 个人游玩版](profiles/ps5-pro-xemfg/README.md)**
+>
+> VODKA v0.7.0 with custom DualSense feedback, RT shadow changes, DLSS Ultra Quality and XeMFG 3×. The profile guide covers the build, separate runtime dependencies and the 28 shader overrides. This branch is independent of the launcher work and upstream menu PR.
+
 **[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
 
 VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.
