@@ -29,6 +29,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 type SpatialInitFn =
     unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, *const c_void) -> u32;
 
+// Only an opt-in, silent benchmark can request suspend with a stop marker.
+// Reuse the normal title shutdown path so saves and caches can drain.
+fn start_graphics_probe() {
+    tracing::info!("audio: no output requested for the graphics probe");
+    let Some(path) = std::env::var_os("LARP_PROBE_STOP_FILE") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    if !path.is_absolute() || path.exists() {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if path.is_file() {
+            crate::modules::lifecycle::end_title("graphics probe finished", Box::new(|| {}));
+            return;
+        }
+    });
+}
+
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static FORCE_STEREO_ADDR: AtomicUsize = AtomicUsize::new(0);
 
@@ -171,7 +191,8 @@ unsafe extern "system" fn hook_spatial_init(
     // A local graphics-only benchmark can take the existing no-output
     // path, leaving Windows endpoints and the user's volume untouched.
     if std::env::var_os("LARP_PROBE_NO_AUDIO").is_some_and(|v| v == "1") {
-        tracing::info!("audio: no output requested for the graphics probe");
+        static START: std::sync::Once = std::sync::Once::new();
+        START.call_once(start_graphics_probe);
         return 0;
     }
     let orig_addr = ORIGINAL.load(Ordering::Acquire);
