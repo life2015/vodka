@@ -29,6 +29,10 @@
 // - title memory by address (t254, u253), which only those read, is not bound, and the walks'
 //   group-shared stack is gone.
 // The rest is the translation as it came: every name is a number of the decompile.
+// DXR test: resolve the nearest accepted back-face-culled hit because downstream
+// shading consumes the hit distance or material. Console traversal notes below
+// describe the original first-hit behavior.
+
 
 static uint _15107;
 static bool _15120;
@@ -664,14 +668,14 @@ void comp_main()
                             float3 rq2_origin = float3(_4042, _4041, _4039);
                             float3 rq2_direction = float3(_691, _671, _674);
                             bool rq2_hit = false;
-                            // Clamp the ray start to +0 but keep NaN for the ordered interval test.
-                            float rq2_tmin = (_3962 > 0.0f || isnan(_3962)) ? _3962 : 0.0f;
-                            if ((rq2_tmin < _4058) && !isnan(_3962) && !isnan(_4058) && !any(isnan(rq2_origin)) && !any(isnan(rq2_direction)))
+                            // As #3586 does in the translator: a negative t min (from the record) is undefined in TraceRayInline; clamp it to +0. NaN is kept, so the checks still skip it.
+                            float _3962c = (_3962 > 0.0f || isnan(_3962)) ? _3962 : 0.0f;
+                            if ((_3962c < _4058) && !isnan(_3962) && !isnan(_4058) && !any(isnan(rq2_origin)) && !any(isnan(rq2_direction)))
                             {
                                 uint rq2_count = 0u;
-                                RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq2;
-                                RayDesc rq2_ray = { rq2_origin, rq2_tmin, rq2_direction, _4058 };
-                                rq2.TraceRayInline(scene_p, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq2_ray);
+                                RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq2;
+                                RayDesc rq2_ray = { rq2_origin, _3962c, rq2_direction, _4058 };
+                                rq2.TraceRayInline(scene_p, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq2_ray);
                                 while (rq2.Proceed())
                                 {
                                     // The walk's stop: it counts its passes (v35) and ends the lane with nothing committed when
@@ -763,7 +767,6 @@ void comp_main()
                                     if (_7002)
                                     {
                                         rq2.CommitNonOpaqueTriangleHit();
-                                        rq2.Abort();
                                     }
                                 }
                                 if (rq2.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
@@ -902,13 +905,14 @@ void comp_main()
                                     float3 rq3_direction = float3(_691, _671, _674);
                                     bool rq3_hit = false;
                                     float rq3_t = 0.0f;
-                                    float rq3_tmin = (_4045 > 0.0f || isnan(_4045)) ? _4045 : 0.0f;
-                                    if ((rq3_tmin < _7492) && !isnan(_4045) && !isnan(_7492) && !any(isnan(rq3_origin)) && !any(isnan(rq3_direction)))
+                                    // As #3586 does in the translator: a negative t min (from the record) is undefined in TraceRayInline; clamp it to +0. NaN is kept, so the checks still skip it.
+                                    float _4045c = (_4045 > 0.0f || isnan(_4045)) ? _4045 : 0.0f;
+                                    if ((_4045c < _7492) && !isnan(_4045) && !isnan(_7492) && !any(isnan(rq3_origin)) && !any(isnan(rq3_direction)))
                                     {
                                         uint rq3_count = 0u;
-                                        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq3;
-                                        RayDesc rq3_ray = { rq3_origin, rq3_tmin, rq3_direction, _7492 };
-                                        rq3.TraceRayInline(scene_q, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq3_ray);
+                                        RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq3;
+                                        RayDesc rq3_ray = { rq3_origin, _4045c, rq3_direction, _7492 };
+                                        rq3.TraceRayInline(scene_q, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq3_ray);
                                         while (rq3.Proceed())
                                         {
                                             // The walk's stop: it counts its passes (v35) and ends the lane with nothing committed when
@@ -999,7 +1003,6 @@ void comp_main()
                                             if (_10461)
                                             {
                                                 rq3.CommitNonOpaqueTriangleHit();
-                                                rq3.Abort();
                                             }
                                         }
                                         rq3_hit = rq3.CommittedStatus() == COMMITTED_TRIANGLE_HIT;

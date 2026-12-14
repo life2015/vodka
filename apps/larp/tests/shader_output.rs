@@ -4,6 +4,7 @@ use std::process::Command;
 
 #[path = "../build_support/shader_output.rs"]
 mod shader_output;
+include!("../../../crates/larp-gpu/src/retired_shaders.rs");
 
 #[test]
 fn staging_refreshes_its_own_files_but_preserves_custom_packs() {
@@ -59,6 +60,13 @@ fn cargo_binary_finds_compiled_replacements_without_an_override() {
             _ => continue,
         };
         let file = name.file_name().unwrap();
+        // This local build stages only the replacements used by the release.
+        // Neither output directory should retain an old, retired version.
+        if RETIRED.contains(&name.file_stem().unwrap().to_str().unwrap()) {
+            assert!(!staged.join(file).exists(), "retired shader in staging: {file:?}");
+            assert!(!compiled.join(file).exists(), "retired shader in build: {file:?}");
+            continue;
+        }
         let actual = fs::read(staged.join(file)).unwrap();
         let expected = fs::read(compiled.join(file)).unwrap();
         assert!(!actual.is_empty() && actual == expected, "{file:?}");
