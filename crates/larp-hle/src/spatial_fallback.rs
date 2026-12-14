@@ -168,6 +168,12 @@ unsafe extern "system" fn hook_spatial_init(
     device_changed: u32,
     config: *const c_void,
 ) -> u32 {
+    // A local graphics-only benchmark can take the existing no-output
+    // path, leaving Windows endpoints and the user's volume untouched.
+    if std::env::var_os("LARP_PROBE_NO_AUDIO").is_some_and(|v| v == "1") {
+        tracing::info!("audio: no output requested for the graphics probe");
+        return 0;
+    }
     let orig_addr = ORIGINAL.load(Ordering::Acquire);
     if orig_addr == 0 {
         return 0;

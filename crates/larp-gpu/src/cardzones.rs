@@ -945,6 +945,15 @@ pub(crate) fn report() {
         }
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // A named test run can see even the shadow passes below the top-40
+    // threshold. Only actual timestamped work reaches this list.
+    let shadow_samples = all.iter()
+        .filter(|(_, calls, _, name)| *calls > 0.0 && name.starts_with("pro-rt/"))
+        .map(|(ms, calls, _, name)| format!("{name} {ms:.4} ms {calls:.3} calls"))
+        .collect::<Vec<_>>();
+    if !shadow_samples.is_empty() {
+        tracing::info!(frames, "pro-rt measured passes per frame: {}", shadow_samples.join(", "));
+    }
     let heaviest: Vec<String> =
         all.iter().take(40).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
     let mut last_stage: Vec<(String, f64)> = last_stage.into_iter().collect();
