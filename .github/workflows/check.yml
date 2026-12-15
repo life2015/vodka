@@ -26,6 +26,11 @@ jobs:
         shell: powershell
     steps:
       - uses: actions/checkout@v4
+        # Preserve the release hashes of the shader metadata copied by build.rs.
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
           persist-credentials: false
       - name: Check packaging with temporary release files
@@ -37,6 +42,35 @@ jobs:
         run: node --test scripts/tests/issue-logs.test.mjs
       - name: Install pnpm
         run: npm install --global pnpm@11.21.0
+      - name: Use the DXC that matches the v0.7.2 shader cache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '10.0.26100.7627'
+          $name = "microsoft.windows.sdk.cpp.$version.nupkg"
+          $dst = Join-Path $env:RUNNER_TEMP 'vodka-release-dxc'
+          New-Item -ItemType Directory -Path $dst -Force | Out-Null
+          $pkg = Join-Path $dst $name
+          if (!(Test-Path -LiteralPath $pkg)) {
+              Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/$version/$name" -OutFile $pkg -MaximumRetryCount 2
+          }
+          $expected = '8BD082A6220BE41316B755473C9F700688B5CC31EAA28B247E6DFE0D0E327F8F'
+          if ((Get-FileHash -LiteralPath $pkg -Algorithm SHA256).Hash -ne $expected) {
+              throw 'Unexpected Windows SDK package hash'
+          }
+          $zip = [IO.Compression.ZipFile]::OpenRead($pkg)
+          try {
+              foreach ($file in 'dxc.exe', 'dxcompiler.dll', 'dxil.dll') {
+                  $entry = $zip.GetEntry("c/bin/10.0.26100.0/x64/$file")
+                  [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $dst $file), $true)
+              }
+          } finally {
+              $zip.Dispose()
+          }
+          & "$dst\dxc.exe" --version
+          if ($LASTEXITCODE) { throw 'Cannot run the release DXC' }
+          "DXC=$dst\dxc.exe" >> $env:GITHUB_ENV
+          "LARP_DXIL=$dst\dxil.dll" >> $env:GITHUB_ENV
       - name: Check runtime and launcher
         # The NR tests compare the input path with its long name from a Windows
         # file handle. Avoid an 8.3 alias in the runner account's default TMP.
