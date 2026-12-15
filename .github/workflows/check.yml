@@ -38,4 +38,9 @@ jobs:
       - name: Install pnpm
         run: npm install --global pnpm@11.21.0
       - name: Check runtime and launcher
+        # The NR tests compare the input path with its long name from a Windows
+        # file handle. Avoid an 8.3 alias in the runner account's default TMP.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: .\scripts\check.ps1
