@@ -1,6 +1,6 @@
 # VODKA v0.7.3 · DualSense USB 个人游玩配置
 
-这份快照对应 2026-12-15 实测的 [v0.7.3 手柄版源码](https://github.com/life2015/vodka/tree/31a0de3c8922b0fda036e4b5ec2e07e1d4a528ed)。
+[实机版源码与配置](https://github.com/life2015/vodka/tree/a126bdcd1cf1d9e071a7f7d857c47811b10d59d6)保留了 2026-12-15 的本地安装状态。当前分支还包含 [扬声器初始化修复](https://github.com/life2015/vodka/commit/ce9c6d29f61f5f9732088a4eae21355ca70d4397) 和启动器环境变量回归测试。
 
 [installed.sha256](installed.sha256) 记录实机版的两个 EXE 文件，供核对已有安装。重新构建的文件哈希可能不同。
 
