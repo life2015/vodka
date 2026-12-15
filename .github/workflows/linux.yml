@@ -1,6 +1,8 @@
 name: Linux checks
 
 on:
+  push:
+    branches: ['ci/dualsense-usb-v073']
   pull_request:
     paths:
       - 'linux/**'
