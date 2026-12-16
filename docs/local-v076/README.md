@@ -7,6 +7,9 @@ Ray Reconstruction, the high local and directional shadow settings and the
 Ultra BVH setting stay enabled. Select Quality in the upscaling mode control.
 The launcher's whole-game Quality preset also changes other options.
 
+The [interactive map](map-pacing.md) temporarily targets 120 rendered FPS
+on this profile. The stored gameplay setting remains 30 FPS.
+
 ## Apartment routes
 
 Two starts per configuration on Windows 11, i7-13700K, 32 GB and RTX 4090.

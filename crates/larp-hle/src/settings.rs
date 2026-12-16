@@ -74,6 +74,29 @@ impl Opt {
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
     }
 
+    // Keep the player's selection and the title's original value intact.
+    // Only the value handed to the settings manager changes on the map.
+    fn block_value(&self, map_rate: u32) -> Option<f64> {
+        let v = self.written();
+        if map_rate > 30 && self.def.key == "frame_rate" && self.env.is_none() && v == Some(30.0) {
+            Some(f64::from(map_rate))
+        } else {
+            v
+        }
+    }
+
+    // Commit any F10 choice first, including a reset to the title's default.
+    // Leaving the map must never restore an older choice over a newer one.
+    fn take_live_update(&mut self, previous: u32, map_rate: u32) -> bool {
+        if let Some(pick) = self.queued.take() {
+            self.running = pick;
+            return true;
+        }
+        previous != map_rate
+            && self.def.key == "frame_rate"
+            && self.block_value(previous) != self.block_value(map_rate)
+    }
+
     /// When a change takes effect in this run. One of the layer's own
     /// options does not go through the title's settings manager.
     fn when(&self, live: bool) -> When {
@@ -136,9 +159,28 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-/// A change waits for the manager's update: the one thing the update's
-/// hook reads while none does.
+/// A user change awaits the manager's next update.
 static QUEUED: AtomicBool = AtomicBool::new(false);
+// The requested map rate last passed through the idle settings manager.
+// Only this transition and F10 edits need a lock or a settings block copy.
+static MAP_RATE: AtomicU32 = AtomicU32::new(0);
+
+fn map_rate_setting(value: Option<&str>) -> u32 {
+    match value.map(str::trim) {
+        None | Some("120") => 120,
+        Some("90") => 90,
+        Some("60") => 60,
+        _ => 0,
+    }
+}
+
+fn requested_map_rate() -> u32 {
+    static RATE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    if !crate::mouselook::map_rendering() {
+        return 0;
+    }
+    *RATE.get_or_init(|| map_rate_setting(std::env::var("LARP_MAP_FPS").ok().as_deref()))
+}
 
 // Whole degrees, with zero reserved for the game's own camera. The camera
 // reads this on its hot path, including during an uncommitted F10 preview.
@@ -963,6 +1005,7 @@ pub unsafe fn applying(block: *mut u8) {
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
     s.applied = true;
+    let map_rate = MAP_RATE.load(Ordering::Acquire);
     let draw_scale = draw_scale_value(&s.opts);
     let mut ours = Vec::new();
     for o in &mut s.opts {
@@ -978,7 +1021,7 @@ pub unsafe fn applying(block: *mut u8) {
         } else {
             was
         };
-        match o.written() {
+        match o.block_value(map_rate) {
             None => {
                 if first
                     || o.title.is_none()
@@ -1010,7 +1053,7 @@ pub unsafe fn applying(block: *mut u8) {
         }
     }
     if let Some(o) = s.opts.iter().find(|o| o.def.key == "frame_rate") {
-        note_frame_cap(o.written().or(o.title));
+        note_frame_cap(o.block_value(map_rate).or(o.title));
     }
     if let Some(scale) = draw_scale {
         // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.
@@ -1272,7 +1315,10 @@ pub unsafe fn asking(manager: usize) {
         // SAFETY: the caller's.
         unsafe { hdr_step(manager) };
     }
-    if !QUEUED.load(Ordering::Acquire) {
+    let map_rate = requested_map_rate();
+    let previous_map_rate = MAP_RATE.load(Ordering::Acquire);
+    let transition = map_rate != previous_map_rate;
+    if !transition && !QUEUED.load(Ordering::Acquire) {
         return;
     }
     #[cfg(feature = "diagnostics")]
@@ -1302,16 +1348,16 @@ pub unsafe fn asking(manager: usize) {
     let mut live_frame_rate = None;
     let mut recalc_draw_scale = false;
     for o in &mut s.opts {
-        let Some(pick) = o.queued.take() else {
+        if !o.take_live_update(previous_map_rate, map_rate) {
             continue;
-        };
-        o.running = pick;
+        }
+        let pick = o.running;
         // Adopt the new shader peak on the same frame as the game field, including reset.
         if o.def.key == "hdr_peak_brightness" {
             larp_gpu::tonemap::ask(1, o.written());
         }
         if o.def.key == "frame_rate" {
-            live_frame_rate = Some((o.written(), o.title));
+            live_frame_rate = Some((o.block_value(map_rate), o.title));
         }
         if o.def.target == Target::DrawScale {
             recalc_draw_scale = true;
@@ -1320,7 +1366,7 @@ pub unsafe fn asking(manager: usize) {
                 pick.map_or("default", |i| o.def.choices[i].text)
             ));
         } else if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(v) = o.block_value(map_rate).or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -1335,11 +1381,15 @@ pub unsafe fn asking(manager: usize) {
         // SAFETY: our copy, BLOCK_SIZE bytes.
         unsafe { apply_draw_scale(block, &s.opts, scale) };
     }
+    MAP_RATE.store(map_rate, Ordering::Release);
     QUEUED.store(false, Ordering::Release);
     drop(guard);
     // Clearing the cap also clears the clock override when the title has
     // supplied no value to write back to its settings block.
     if let Some((configured, title)) = live_frame_rate {
+        if transition {
+            tracing::info!(map_rate, fps = ?configured.or(title), "map pacing: live cap transition");
+        }
         note_frame_cap(configured.or(title));
         if let Some(fps) = configured {
             larp_gpu::frame::apply_live_fps(Some(fps.round() as u32));
@@ -1589,6 +1639,71 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_rate_only_accepts_supported_display_rates() {
+        assert_eq!(map_rate_setting(None), 120);
+        for fps in [60, 90, 120] {
+            assert_eq!(map_rate_setting(Some(&format!(" {fps} "))), fps);
+        }
+        for t in ["", "0", "30", "120.5", "-1", "1000", "off"] {
+            assert_eq!(map_rate_setting(Some(t)), 0);
+        }
+    }
+
+    #[test]
+    fn interactive_map_changes_only_the_live_30_fps_value() {
+        let file = file::File::parse("[picture]\nframe_rate = 30\nhdr_black_level = 30\n");
+        let mut opts = options(Path::new("settings.ini"), &file);
+        let rate = opts.iter_mut().find(|o| o.def.key == "frame_rate").unwrap();
+        rate.env = None;
+        rate.title = Some(60.0);
+        rate.running = parse(rate.def, "30").unwrap();
+        let saved = rate.wanted;
+        for _ in 0..3 {
+            assert_eq!(rate.block_value(120), Some(120.0));
+            assert_eq!(rate.written(), Some(30.0));
+            assert_eq!(rate.block_value(0), Some(30.0));
+            assert_eq!(rate.title, Some(60.0));
+            assert_eq!(rate.wanted, saved);
+        }
+        rate.env = Some(("30".to_owned(), 30.0));
+        assert_eq!(rate.block_value(120), Some(30.0));
+        rate.env = None;
+        for t in ["default", "20", "40", "60"] {
+            rate.running = parse(rate.def, t).unwrap();
+            assert_eq!(rate.block_value(120), rate.written());
+            assert_eq!(rate.block_value(0), rate.written());
+        }
+        let other = opts.iter_mut().find(|o| o.def.key == "hdr_black_level").unwrap();
+        other.env = None;
+        assert_eq!(other.block_value(120), Some(30.0));
+        assert!(!other.take_live_update(0, 120));
+    }
+
+    #[test]
+    fn map_exit_respects_edits_and_resets_queued_in_f10() {
+        let file = file::File::parse("[picture]\nframe_rate = 30\n");
+        let mut opts = options(Path::new("settings.ini"), &file);
+        let rate = opts.iter_mut().find(|o| o.def.key == "frame_rate").unwrap();
+        rate.env = None;
+        rate.title = Some(60.0);
+        assert!(rate.take_live_update(0, 120));
+        assert!(!rate.take_live_update(120, 120));
+        rate.queued = parse(rate.def, "40");
+        assert!(rate.take_live_update(120, 120));
+        assert_eq!(rate.block_value(120), Some(40.0));
+        assert!(!rate.take_live_update(120, 0));
+        assert_eq!(rate.written(), Some(40.0));
+        rate.queued = parse(rate.def, "30");
+        assert!(rate.take_live_update(0, 120));
+        assert_eq!(rate.block_value(120), Some(120.0));
+        rate.queued = parse(rate.def, "default");
+        assert!(rate.take_live_update(120, 0));
+        assert_eq!(rate.block_value(0), None);
+        assert_eq!(rate.title, Some(60.0));
+        assert_eq!(rate.queued, None);
+    }
 
     #[test]
     fn upscaler_mode_keeps_auto_distinct_from_every_explicit_choice() {

@@ -1044,6 +1044,9 @@ static MAP_CAM_AFTER: AtomicUsize = AtomicUsize::new(0);
 static LIVE_MAP_HANDLER: AtomicUsize = AtomicUsize::new(0);
 static LIVE_MAP_CAM: AtomicUsize = AtomicUsize::new(0);
 static LAST_MAP_UPDATE_US: AtomicU64 = AtomicU64::new(0);
+// Publish only the result of the existing, validated camera check. The
+// settings job can run on another thread and must never follow UI pointers.
+static VISIBLE_MAP_FRAME: AtomicU64 = AtomicU64::new(0);
 static MAP_HOOKED: AtomicBool = AtomicBool::new(false);
 static MAP_ZOOM_HOOKED: AtomicBool = AtomicBool::new(false);
 static MAP_HELPERS_OK: AtomicBool = AtomicBool::new(false);
@@ -1172,7 +1175,19 @@ pub fn map_active() -> bool {
     }
 }
 
+/// True only for the interactive map. Expire a missed unbind after two
+/// frame tokens, even if the last camera was released without a callback.
+pub(crate) fn map_rendering() -> bool {
+    let seen = VISIBLE_MAP_FRAME.load(Ordering::Acquire);
+    seen != 0 && fresh_map_frame(seen, larp_gpu::frame::current())
+}
+
+fn fresh_map_frame(seen: u64, current: u64) -> bool {
+    seen != 0 && current.wrapping_sub(seen) <= 2
+}
+
 fn forget_map() {
+    VISIBLE_MAP_FRAME.store(0, Ordering::Release);
     LIVE_MAP_HANDLER.store(0, Ordering::Release);
     LIVE_MAP_CAM.store(0, Ordering::Release);
     LAST_MAP_UPDATE_US.store(0, Ordering::Release);
@@ -1359,6 +1374,7 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     }
     LIVE_MAP_CAM.store(cam as usize, Ordering::Release);
     LAST_MAP_UPDATE_US.store(now_us().max(1), Ordering::Release);
+    VISIBLE_MAP_FRAME.store(larp_gpu::frame::current(), Ordering::Release);
     if !LOGGED_MAP.swap(true, Ordering::Relaxed) {
         tracing::info!("menu mouse: the map is open, its cursor follows the mouse");
     }
@@ -1816,6 +1832,17 @@ unsafe fn install_menus(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::{AtomicPair, MouseOwner, mouse_owner, rect_inside, registered_raw_devices, share_latched, window_class};
+
+    #[test]
+    fn map_frame_expires_even_without_an_unbind() {
+        assert!(!super::fresh_map_frame(0, 1));
+        assert!(!super::fresh_map_frame(43, 42));
+        for current in 43..=45 {
+            assert!(super::fresh_map_frame(43, current));
+        }
+        assert!(!super::fresh_map_frame(43, 46));
+        assert!(!super::fresh_map_frame(0, 46));
+    }
 
     #[test]
     fn slow_camera_ticks_still_receive_recent_motion() {
