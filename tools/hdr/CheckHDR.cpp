@@ -328,7 +328,7 @@ int wmain() {
     const DWORD len = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
     if (!len || len >= path.size()) return 1;
     const auto dir = fs::path(path.data()).parent_path();
-    line("VODKA 0.7.5  /  HDR 检查     LG C1");
+    line("VODKA 0.7.6  /  HDR 检查     LG C1");
     line();
     line("当前显示输出");
     outputs();
