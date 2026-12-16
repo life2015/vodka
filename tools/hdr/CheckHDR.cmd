@@ -1,6 +1,6 @@
 @echo off
 setlocal
-pushd "%~dp0VODKA\DualSense-v075-HDR" || exit /b 1
+pushd "%~dp0VODKA\DualSense-v076-HDR" || exit /b 1
 if not exist "CheckHDR.exe" (
     echo Missing CheckHDR.exe.
     popd

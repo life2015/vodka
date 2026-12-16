@@ -1,6 +1,6 @@
 # Local HDR check
 
-Build in an x64 Visual Studio developer shell with a current Windows SDK using `Build.cmd`, or use clang-cl and lld-link with the same flags. Put CheckHDR.exe next to the custom vodka.exe and vodka-launcher.exe. The sample CheckHDR.cmd is for the parent game directory and expects VODKA\DualSense-v075-HDR. Running the executable directly also works.
+Build in an x64 Visual Studio developer shell with a current Windows SDK using `Build.cmd`, or use clang-cl and lld-link with the same flags. Put CheckHDR.exe next to the custom vodka.exe and vodka-launcher.exe. The sample CheckHDR.cmd is for the parent game directory and expects VODKA\DualSense-v076-HDR. Running the executable directly also works.
 
 The read-only utility checks the DXGI outputs, this profile’s settings.ini, the most recent Play block in logs/launcher.log, the MFG status file and the separate ViceHook and LeonidaSub logs. Successful engine samples are grouped by presentation count. A DLAA confirmation requires an evaluated frame with matching input and output sizes and a performance-quality index of 5. Subtitle logs belong to the plugin’s most recent session and may predate a failed launch.
 

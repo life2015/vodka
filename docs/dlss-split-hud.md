@@ -1,6 +1,6 @@
 # Native split HUD for 4K output
 
-This experiment uses the game's existing second display plane on the local VODKA 0.7.5 HDR build. It is independent of the upscaler's internal render resolution. Keep a known working binary available until the new configuration has been tested in gameplay.
+The local VODKA 0.7.6 HDR build uses the game's existing second display plane. It is independent of the upscaler's internal render resolution. Keep a known working binary available until the new configuration has been tested in gameplay.
 
 ## Activation
 
