@@ -538,7 +538,23 @@ pub(crate) fn postfx_strips(container: &[u8]) -> Strips {
     if !asked.any() {
         return Strips::default();
     }
-    larp_shader::emit::postfx_strips_for(container, asked)
+    let strips = larp_shader::emit::postfx_strips_for(container, asked);
+    // The twelve HDR composites already implement the vignette control in
+    // b13. Stripping their translated fallback instead would discard RenoDX
+    // and leave the final PQ encoder without a matching scene. Decide here
+    // so the warm cache, binding ABI and live pipeline use the same code.
+    translated_strips(strips, || {
+        let hex = blake3::hash(container).to_hex();
+        crate::shader_replace::hdr_controls_vignette(&hex[..16])
+    })
+}
+
+fn translated_strips(strips: Strips, native: impl FnOnce() -> bool) -> Strips {
+    if strips == (Strips { vignette: true, ..Strips::default() }) && native() {
+        Strips::default()
+    } else {
+        strips
+    }
 }
 
 /// The key part of a program's rules by hash (`larp_shader::emit::rules_for`), with the screen
@@ -995,6 +1011,21 @@ fn decode(key: &CacheKey, bytes: &[u8]) -> Option<HostShader> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_native_hdr_vignette_can_keep_the_full_composite() {
+        let vignette = Strips { vignette: true, ..Strips::default() };
+        assert_eq!(translated_strips(vignette, || true), Strips::default());
+        assert_eq!(translated_strips(vignette, || false), vignette);
+        for other in [
+            Strips::default(),
+            Strips { gradient: true, ..vignette },
+            Strips { heat_haze: true, ..vignette },
+            Strips { dof: true, ..vignette },
+        ] {
+            assert_eq!(translated_strips(other, || unreachable!()), other);
+        }
+    }
 
     #[test]
     fn preparation_and_live_translation_choose_the_same_binding_abi() {

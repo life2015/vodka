@@ -301,6 +301,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
         Target::PanelScale => parse_panel_scale_env(&text),
         Target::HdrPaperWhite => larp_gpu::hdr::parse_paper_white(&text).map(f64::from),
+        Target::HdrTonemap { .. } => None,
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -361,6 +362,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::HdrPaperWhite => larp_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
+        Target::HdrTonemap { field } => larp_gpu::tonemap::ask(field, value),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
@@ -402,6 +404,7 @@ fn ours_status(def: &Setting) -> String {
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr | Target::HdrPaperWhite => larp_gpu::hdr::status(),
+        Target::HdrTonemap { .. } => larp_gpu::tonemap::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::PerfAlerts => larp_gpu::overlay::advisor::status(),
@@ -479,7 +482,7 @@ pub fn prepare_screen_effects(path: &Path) {
     });
     let file = file::File::parse(text.as_deref().unwrap_or_default());
     for o in options(path, &file) {
-        if matches!(o.def.target, Target::ScreenEffect(_)) {
+        if matches!(o.def.target, Target::ScreenEffect(_) | Target::Hdr) {
             ours(o.def.target, o.written());
         }
     }
@@ -517,6 +520,9 @@ pub fn load(path: PathBuf) {
     let opts = options(&path, &file);
     for o in &opts {
         ours(o.def.target, o.written());
+        if o.def.key == "hdr_peak_brightness" {
+            larp_gpu::tonemap::ask(1, o.written());
+        }
         if o.def.key == "frame_rate" {
             larp_gpu::frame::configure_fps(o.written().map(|v| v.round() as u32));
             note_frame_cap(o.written());
@@ -823,6 +829,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DisplayMode
             | Target::Hdr
             | Target::HdrPaperWhite
+            | Target::HdrTonemap { .. }
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
@@ -867,6 +874,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DisplayMode
             | Target::Hdr
             | Target::HdrPaperWhite
+            | Target::HdrTonemap { .. }
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
@@ -1152,9 +1160,9 @@ fn listed_within(w: u32, h: u32) -> (u32, u32) {
 /// that output expects (`apps/larp` hooks' `backbuffer_budget`), also for a
 /// size the title does not list (16:10): `larp-ultrawide` reads this layer's
 /// detour of the settings apply as a fork that forces 3840x2160 here, and
-/// maps its UI from that size; at 4K it is
-/// off, as the stock budget expects (a flag the title saved from a run at
-/// another size would otherwise stay on). The size is the run's, from its
+/// maps its UI from that size. At 4K the stock budget expects it off.
+/// The opt-in DLSS path reserves a second 4K pair before enabling it.
+/// The size is the run's, from its
 /// first apply: the title makes its back buffers once.
 ///
 /// # Safety
@@ -1184,13 +1192,44 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
                 f(run.0, run.1);
             }
         }
-        match *run {
+        set_plane_layout(block, *run, larp_gpu::hud::split());
+    }
+}
+
+/// # Safety
+/// `block` must be a writable title settings block as in `ui_layout`.
+unsafe fn set_plane_layout(block: *mut u8, size: (u32, u32), split_uhd: bool) {
+    // SAFETY: all three fields belong to the title's video settings.
+    unsafe {
+        match size {
             (0, _) | (_, 0) => {}
-            (3840, 2160) => write(block, 0x638, Kind::Bool, 0.0),
+            larp_gpu::hud::UHD if !split_uhd => write(block, 0x638, Kind::Bool, 0.0),
             _ => {
                 write(block, 0x638, Kind::Bool, 1.0);
                 write(block, 0x63C, Kind::U32, 3840.0);
                 write(block, 0x640, Kind::U32, 2160.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn native_uhd_ui_plane_is_gated_by_the_reserved_budget() {
+    let mut data = vec![0u8; BLOCK_SIZE];
+    let p = data.as_mut_ptr();
+    // SAFETY: simulated settings block, all offsets within BLOCK_SIZE.
+    unsafe {
+        for (size, ready, on) in [
+            ((3840, 2160), true, 1.0),
+            ((3840, 2160), false, 0.0),
+            ((1920, 1080), false, 1.0),
+            ((3840, 2160), true, 1.0),
+        ] {
+            set_plane_layout(p, size, ready);
+            assert_eq!(read(p, 0x638, Kind::Bool), on);
+            if on == 1.0 {
+                assert_eq!(read(p, 0x63C, Kind::U32), 3840.0);
+                assert_eq!(read(p, 0x640, Kind::U32), 2160.0);
             }
         }
     }
@@ -1267,6 +1306,10 @@ pub unsafe fn asking(manager: usize) {
             continue;
         };
         o.running = pick;
+        // Adopt the new shader peak on the same frame as the game field, including reset.
+        if o.def.key == "hdr_peak_brightness" {
+            larp_gpu::tonemap::ask(1, o.written());
+        }
         if o.def.key == "frame_rate" {
             live_frame_rate = Some((o.written(), o.title));
         }

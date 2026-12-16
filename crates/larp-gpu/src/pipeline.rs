@@ -1306,6 +1306,7 @@ pub(crate) mod samplers;
 mod make;
 mod manifest;
 
+pub use host::check_offline_pixel;
 pub use host::compiler_guard::with_offline_shader;
 
 /// Has the blobs' writer append to the lists of the title's creations
@@ -1496,6 +1497,18 @@ fn worker_stack_override_preserves_zero_and_caps_large_requests() {
 /// Before the host device is made (`blobs::prepare_host`).
 pub(crate) fn prepare_host() {
     blobs::prepare_host();
+}
+
+/// Supplement isolated stage checks with the recorded graphics/compute pairs.
+/// No title is mapped or save mounted. Only the selected hardware cache is used.
+pub fn prepare_history() -> Result<(), String> {
+    if crate::shader_cache::offline_warp() {
+        return Err("recorded pipeline preparation requires a hardware device".into());
+    }
+    crate::host::offline_host().map_err(str::to_owned)?;
+    make::prepare_history();
+    save_pipeline_cache();
+    Ok(())
 }
 
 /// At the end of a run: the pipelines' blobs still queued are written

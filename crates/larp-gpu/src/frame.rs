@@ -168,6 +168,12 @@ fn clock_interval() -> Duration {
     clock().timer.as_ref().map_or(SIXTIETH, |c| c.interval)
 }
 
+/// Input pacing must not wait for a clock reset or for the submission thread.
+pub(crate) fn try_interval_us() -> Option<u64> {
+    let clock = CLOCK.try_lock().ok()?;
+    clock.timer.as_ref()?.interval.as_micros().try_into().ok()
+}
+
 // The title can request 16,667 us even with a higher frame_rate override.
 // Measure host headroom without changing its settings or simulation step.
 // Only full waits are synthetic. Polls keep their original timeout and

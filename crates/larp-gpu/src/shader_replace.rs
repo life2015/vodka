@@ -438,9 +438,31 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
 /// `translate`, before any program is translated; each stops on the error,
 /// which names the folders looked for.
 pub fn open() -> Result<(), String> {
+    open_set(false)
+}
+
+/// Offline only. Warm a future HDR television on an SDR desktop without
+/// pretending the desktop can present HDR or changing any output state.
+pub fn open_for_preparation() -> Result<(), String> {
+    let tv = crate::hdr::hdr_enabled() && std::env::var("LARP_PRELOAD_HDR").as_deref() == Ok("1");
+    open_set(tv)
+}
+
+fn open_set(offline_hdr: bool) -> Result<(), String> {
     FOLDER.get_or_init(|| {
         let dir = folder()?;
-        read(&dir, bundled_dir(&dir))
+        let mut result = read(&dir, bundled_dir(&dir))?;
+        if !crate::tonemap::PROGRAMS.is_empty() && (offline_hdr || crate::hdr::display_info().is_some()) {
+            match install_hdr(&mut result) {
+                Ok(()) => {
+                    crate::tonemap::installed();
+                    tracing::info!(count = crate::tonemap::PROGRAMS.len(), offline_hdr, "HDR native replacements installed");
+                }
+                Err(why) if offline_hdr => return Err(why),
+                Err(why) => tracing::warn!(%why, "HDR replacements unavailable, using game HDR10"),
+            }
+        }
+        Ok(result)
     }).as_ref().map(|_| ()).map_err(Clone::clone)
 }
 
@@ -1186,7 +1208,75 @@ fn load_file(path: &Path, bundled: bool) -> Result<(ReplacementKey, File), Strin
             "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.dxil (or .views, a declaration)".to_owned()
         );
     };
-    let mut bytes = std::fs::read(path).map_err(|e| format!("unreadable: {e}"))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("unreadable: {e}"))?;
+    validate_program(path, bundled, (hash, stage, kind), bytes, false)
+}
+
+fn grade_binding(b: &Binding) -> bool {
+    b.kind == 2 && b.space == crate::tonemap::SPACE
+        && b.lower == crate::tonemap::REGISTER && b.upper == b.lower
+}
+
+/// Only select validated, embedded pixels. Never attach extra root constants
+/// to an unrelated stage, a plain replacement or an unreplaced fallback.
+pub(crate) fn hdr_grade(hash: &str, stage: &str) -> Option<bool> {
+    if stage != "pixel" || !file(hash, stage)?.bindings.iter().any(grade_binding) {
+        return None;
+    }
+    Some(crate::tonemap::PQ.contains(&hash))
+}
+
+pub(crate) fn hdr_controls_vignette(hash: &str) -> bool {
+    crate::tonemap::PROGRAMS.iter().any(|(id, _)| hash == *id)
+        && matches!(FOLDER.get(), Some(Ok(_)))
+        && hdr_grade(hash, "pixel") == Some(false)
+}
+
+/// Validate the entire paired set before replacing any SDR entry. Identity
+/// already hashes the selected DXIL and bindings, not runtime grades.
+fn install_hdr(set: &mut Replacements) -> Result<(), String> {
+    let mut batch = HashMap::new();
+    let mut pq = 0;
+    for &(hash, bytes) in crate::tonemap::PROGRAMS {
+        let name = format!("{hash}.pixel.hdr.dxil");
+        let info = key(&name, ".hdr.dxil").ok_or_else(|| name.clone())?;
+        let (id, file) = validate_program(Path::new(&name), true, info, bytes.to_vec(), true)
+            .map_err(|why| format!("{name}: {why}"))?;
+        pq += usize::from(crate::tonemap::PQ.contains(&hash));
+        batch.insert(id, file);
+    }
+    if batch.len() != 14 || pq != 2 {
+        return Err("incomplete HDR shader set".into());
+    }
+    set.files.extend(batch);
+    Ok(())
+}
+
+#[cfg(all(test, windows, feature = "native-hdr"))]
+#[test]
+fn embedded_hdr_validates_both_passes_and_partitions_cache_identity() {
+    let mut set = Replacements { files: HashMap::new(), shadow_od: OnceLock::new() };
+    let before = set.identity(false);
+    install_hdr(&mut set).unwrap();
+    let after = set.identity(false);
+    assert_ne!(before, after);
+    assert_eq!(set.files.len(), 14);
+    for ((_, stage), shader) in &set.files {
+        assert_eq!(*stage, "pixel");
+        assert_eq!(shader.bindings.iter().filter(|b| grade_binding(b)).count(), 1);
+    }
+    install_hdr(&mut set).unwrap();
+    assert_eq!(set.identity(false), after);
+}
+
+fn validate_program(
+    path: &Path,
+    bundled: bool,
+    (hash, stage, kind): (ReplacementHash, &'static str, ShaderKind),
+    mut bytes: Vec<u8>,
+    embedded_hdr: bool,
+) -> Result<(ReplacementKey, File), String> {
+
     let c = Container::parse(&bytes).map_err(|e| format!("its container does not parse ({e})"))?;
     if c.size != bytes.len() {
         return Err(format!("{} bytes, its container {}", bytes.len(), c.size));
@@ -1200,6 +1290,9 @@ fn load_file(path: &Path, bundled: bool) -> Result<(ReplacementKey, File), Strin
         return Err("it has a root signature of its own (RTS0); the host's is made from the translation".to_owned());
     }
     let bindings = bindings(&c)?;
+    if bindings.iter().any(grade_binding) != embedded_hdr {
+        return Err("reserved HDR constant binding must agree with the embedded shader set".into());
+    }
     let digest = larp_shader::emit::container_digest(&bytes);
     let digest_set = bytes[4..20] != digest;
     if digest_set {
@@ -1268,6 +1361,9 @@ fn bindings(c: &Container) -> Result<Vec<Binding>, String> {
 /// at `s<n> space0`. A structure binds only at a host structure's slot
 /// (`t<SLOT_RTAS + k>`), and nothing else does.
 fn declared(host: &HostShader, b: &Binding, register: u32) -> bool {
+    if grade_binding(b) {
+        return register == crate::tonemap::REGISTER;
+    }
     let root = |slots: &[u8]| b.space == ROOT_CBV_SPACE && u8::try_from(register).is_ok_and(|r| slots.contains(&r));
     let table = |entries: &[(u8, u8, u32, u8)]| {
         b.space == larp_shader::emit::PROMOTED_TABLE_SRV_SPACE
@@ -1389,6 +1485,12 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let file = file(hash, stage)?;
+    // Device selection finalizes the null index after the replacement bundle opens.
+    if file.bindings.iter().any(grade_binding) && larp_shader::emit::view_heap_limit() != 999_999 {
+        tracing::warn!(hash, "HDR pixel shader requires the portable view heap, using the translation");
+        REFUSED.fetch_add(1, Relaxed);
+        return None;
+    }
     let mut with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {

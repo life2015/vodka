@@ -438,7 +438,7 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     larp_hle::settings::prepare_screen_effects(&settings_path(&cfg, &paths));
     let cache_dir = cfg.cache_subdir("shaders")?;
     d3d12x::use_shader_cache(cache_dir.clone());
-    d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
+    d3d12x::shader_replace::open_for_preparation().map_err(anyhow::Error::msg)?;
     let device = preparation_device(mode, d3d12x::prepare_host_for_cache, larp_gpu::shader_cache::pipeline_host)?
         .map(|h| (h, host::stub_ps()));
     let mesh_support = device
@@ -470,7 +470,6 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     // A failed stub pair does not identify a failing gameplay pipeline.
     // Keep a small sample of actual check errors, even on software devices
     // that bypass the native compiler guard.
-    #[cfg(feature = "diagnostics")]
     let rejection_samples = std::sync::atomic::AtomicUsize::new(0);
     let start = Instant::now();
     let drawn = if mode == PrepareMode::Balanced {
@@ -509,11 +508,10 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
                         if let Ok(s) = &shader {
                             check = mode.check_resolved(s.stage, used, mesh_support, || {
                                 let result = check_pipeline(device, name, s, &mut stubs);
-                                #[cfg(feature = "diagnostics")]
                                 if let Err(error) = &result
-                                    && rejection_samples.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4
+                                    && rejection_samples.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16
                                 {
-                                    tracing::debug!(container = name, stage = ?s.stage, %error, "shader preparation: pipeline check failed");
+                                    tracing::warn!(container = name, stage = ?s.stage, %error, "shader preparation: pipeline check failed");
                                 }
                                 result.is_ok()
                             });
@@ -587,7 +585,15 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     // A usable shader in this process is not a warm entry for the next
     // launch. Finish all work and preserve the summary before failing.
     let failures = larp_gpu::shader_cache::store_failures().saturating_sub(failures_before);
-    check_cache_writes(failures)
+    check_cache_writes(failures)?;
+    // Full container validation alone cannot warm real combinations of shader stages.
+    // The same cache can hold a separate manifest for each HDR/SDR selection.
+    if mode == PrepareMode::Full && std::env::var("LARP_PRELOAD_HISTORY").as_deref() == Ok("1") {
+        println!("history      warming recorded title pipelines");
+        larp_gpu::pipeline::prepare_history().map_err(anyhow::Error::msg)?;
+        check_cache_writes(larp_gpu::shader_cache::store_failures().saturating_sub(failures_before))?;
+    }
+    Ok(())
 }
 
 fn check_cache_writes(failures: u64) -> Result<()> {

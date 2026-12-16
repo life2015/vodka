@@ -2039,6 +2039,13 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
     progress();
 }
 
+/// Run the same creation and quad-variant list as the full game launch.
+/// Only the offline, hardware-backed prepare command calls this entry point.
+pub(super) fn prepare_history() {
+    listed(false, false, Predictions::default());
+    wait_until_all_made();
+}
+
 /// The once-only reader can still be resolving its first job when the
 /// live creation queue empties. Register before spawning. Dropping the
 /// closure on spawn failure or unwinding the reader also clears the gate.

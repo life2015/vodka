@@ -224,3 +224,16 @@ test('section reset requires confirmation, cannot run through filters and only r
   assert.deepEqual(changed(), ['bindings', 'bvh_quality', 'draw_scale', 'invertY'])
   assert.equal(state.config.launch.console, 'series-s')
 })
+
+test('LeonidaSub police captions are independent of subtitle language and the radio', () => {
+  const field = launchFields.find(f => f.key === 'policeCaptions')
+  assert.equal(field.control, 'select')
+  assert.deepEqual(field.choices, [
+    ['all', 'All calls'],
+    ['wanted_only', 'Only when wanted'],
+    ['wanted_or_speaker', 'When wanted or on the controller speaker'],
+    ['off', 'Off'],
+  ])
+  const game = settingsSections([]).find(section => section.id === 'game')
+  assert.equal(game.keys[game.keys.indexOf('gameLanguage') + 1], field.key)
+})

@@ -20,6 +20,15 @@ use std::path::{Path, PathBuf};
 /// Plugin hosts that load the `.asi` files beside them themselves.
 const ASI_HOSTS: &[&str] = &["vicehook.dll"];
 
+/// Optional in-process signal for subtitle mods. Age in ms of the last non-silent
+/// controller speaker block while police radio routing was enabled. No samples,
+/// device handles or game pointers cross this ABI. MAX means no live evidence.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "system" fn VodkaPadRadioAgeMsV1() -> u32 {
+    larp_hle::modules::gameinput::pad_radio_age_ms()
+}
+
 /// What happened to one mod file in [`load_folders`].
 #[derive(Debug, PartialEq, Eq)]
 enum ModEvent {

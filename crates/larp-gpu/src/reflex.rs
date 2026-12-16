@@ -67,6 +67,8 @@ use std::time::Instant;
 
 use windows::core::Interface;
 
+mod lead;
+
 /// NVAPI's functions, by their numbers for `nvapi_QueryInterface`.
 const INITIALIZE: u32 = 0x0150_E828;
 const SET_SLEEP_MODE: u32 = 0xAC1C_A9E0;
@@ -457,6 +459,9 @@ pub fn tick_begin() {
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);
         LONGEST_US.fetch_max(slept, Relaxed);
+        if slept_ok && matches!(api, Backend::Streamline) {
+            lead::before_input(frame, slept);
+        }
     }
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);
@@ -533,6 +538,7 @@ pub(crate) fn present_begin() -> u64 {
 
 /// The present [`present_begin`] opened has been made.
 pub(crate) fn present_end(frame: u64) {
+    lead::presented(frame);
     PRESENTING.store(0, Relaxed);
     if frame != 0
         && let Some(api) = api()

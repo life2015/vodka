@@ -38,7 +38,8 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use crate::hud::UiInput;
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
@@ -77,6 +78,8 @@ const BUFFER_MOTION_VECTORS: u32 = 1;
 const BUFFER_HUDLESS: u32 = 2;
 /// Streamline 2.14.16 sl_core_types.h, kBufferTypeBidirectionalDistortionField.
 const BUFFER_DISTORTION: u32 = 50;
+/// Streamline 2.14.16 sl_core_types.h, kBufferTypeUIAlpha (single channel).
+const BUFFER_UI_ALPHA: u32 = 69;
 
 /// `ResourceLifecycle::eOnlyValidNow`: Streamline copies the resource on
 /// the list it is tagged with.
@@ -1007,7 +1010,12 @@ pub(crate) struct Tag<'a> {
 /// Tags frame `frame`'s depth, motion vectors and (if there is one) its
 /// HUD-less picture on `list`, which runs before its present: Streamline
 /// copies each there.
-pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vectors: Tag, hudless: Option<Tag>, distortion: Option<Tag>) -> bool {
+pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vectors: Tag, hudless: Option<Tag>, distortion: Option<Tag>, ui_alpha: Option<Tag>) -> bool {
+    if let Some(mask) = ui_alpha.as_ref()
+        && !compatible_alpha(hudless.as_ref().map(|h| h.extent), mask.extent)
+    {
+        return false;
+    }
     let Some(api) = api() else { return false };
     let Some(token) = token(api, frame) else { return false };
     let resource = |t: &Tag| {
@@ -1037,8 +1045,9 @@ pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vect
         Some((resource(&vectors), BUFFER_MOTION_VECTORS, vectors.extent)),
         hudless.as_ref().map(|h| (resource(h), BUFFER_HUDLESS, h.extent)),
         distortion.as_ref().map(|d| (resource(d), BUFFER_DISTORTION, d.extent)),
+        ui_alpha.as_ref().map(|a| (resource(a), BUFFER_UI_ALPHA, a.extent)),
     ];
-    let mut tags = std::array::from_fn::<ResourceTag, 4, _>(|_| ResourceTag {
+    let mut tags = std::array::from_fn::<ResourceTag, 5, _>(|_| ResourceTag {
         base: Base::new(Guid(0x4c6a5aad, 0xb445, 0x496c, [0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53]), 1),
         resource: std::ptr::null_mut(),
         kind: 0,
@@ -1064,9 +1073,28 @@ pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vect
     result == 0
 }
 
-/// The DLSS-G options last given: 0 for none yet, else 1 + mode * 8 +
-/// frames generated.
+fn compatible_alpha(scene: Option<Extent>, mask: Extent) -> bool {
+    scene.is_some_and(|s| s.width != 0 && s.height != 0 && s.top == mask.top &&
+        s.left == mask.left && s.width == mask.width && s.height == mask.height)
+}
+
+/// A multiplier alone cannot key the options. The overlay can disappear
+/// independently of the picture during menus, reloads and focus changes.
 static GIVEN: AtomicU32 = AtomicU32::new(0);
+const RECOMPOSE: u32 = 1 << 4;
+static UI_REJECTED: AtomicBool = AtomicBool::new(false);
+
+fn options_key(on: bool, count: u32, ui: Option<UiInput>) -> u32 {
+    let base = 1 + u32::from(on) * 8 + count;
+    match ui.filter(|_| on) {
+        Some(v) => base | (v.scene_format << 8) | if v.recompose { RECOMPOSE } else { 0 },
+        None => base,
+    }
+}
+
+pub(crate) fn recomposition_set() -> bool {
+    GIVEN.load(Relaxed) & RECOMPOSE != 0
+}
 /// If Streamline rejected a higher requested `num_frames_to_generate` (e.g.
 /// 3x/4x on a card whose driver caps DLSS-G at 2x), remember the stepped-down
 /// maximum so we don't churn `slDLSSGSetOptions` on every present.
@@ -1085,6 +1113,10 @@ pub(crate) fn stepped_down_max() -> Option<u32> {
 /// Returns `Some(active_count)` on success (possibly stepped down to what the
 /// card supports), or `None` if Streamline refused even 1 generated frame.
 pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
+    dlssg_with_ui(on, count, None)
+}
+
+pub(crate) fn dlssg_with_ui(on: bool, count: u32, ui: Option<UiInput>) -> Option<u32> {
     let api = api()?;
     let requested = count.max(1);
     let effective = if on {
@@ -1093,7 +1125,8 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
     } else {
         requested
     };
-    let key = 1 + u32::from(on) * 8 + effective;
+    let mut ui = ui.filter(|_| on && !UI_REJECTED.load(Relaxed));
+    let key = options_key(on, effective, ui);
     if GIVEN.load(Relaxed) == key {
         return Some(effective);
     }
@@ -1115,12 +1148,12 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
             color_buffer_format: 0,
             mvec_buffer_format: 0,
             depth_buffer_format: 0,
-            hudless_buffer_format: 0,
-            ui_buffer_format: 0,
+            hudless_buffer_format: ui.map_or(0, |v| v.scene_format),
+            ui_buffer_format: ui.map_or(0, |_| crate::planes::ALPHA_FORMAT.0 as u32),
             on_error_callback: std::ptr::null(),
             reserved15: 2,
             queue_parallelism_mode: 0,
-            enable_user_interface_recomposition: 0,
+            enable_user_interface_recomposition: u8::from(ui.is_some_and(|v| v.recompose)),
             dynamic_target_frame_rate: 0.0,
         };
         // SAFETY: options of the SDK's layout, alive for the call.
@@ -1134,9 +1167,22 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
                     "Streamline: stepped DLSS-G generated frame count down to what this card supports"
                 );
             }
-            GIVEN.store(1 + u32::from(on) * 8 + try_count, Relaxed);
+            GIVEN.store(options_key(on, try_count, ui), Relaxed);
+            if let Some(v) = ui {
+                tracing::info!(generated = try_count, scene_format = v.scene_format,
+                    alpha_format = options.ui_buffer_format, recompose = v.recompose,
+                    result, "DLSS HUD: Streamline accepted the requested UI options");
+            }
             tracing::debug!(on, count = try_count, result, "Streamline: DLSS-G options given");
             return Some(try_count);
+        }
+        // An optional UI feature must never downgrade the user's 3x request.
+        // Retry the same multiplier with the original options before applying
+        // Streamline's normal capability fallback.
+        if ui.take().is_some() {
+            UI_REJECTED.store(true, Relaxed);
+            tracing::warn!(result, generated = try_count, "DLSS HUD: retrying the same multiplier without UI options until resize");
+            continue;
         }
         if on && try_count > 1 {
             try_count -= 1;
@@ -1174,6 +1220,7 @@ pub(crate) fn resizing() {
     }
     let _ = dlssg(false, 1);
     GIVEN.store(0, Relaxed);
+    UI_REJECTED.store(false, Relaxed);
 }
 
 /// Whether Streamline reported DLSS-G VSync support (`is_vsync_support_available`):
@@ -1240,6 +1287,33 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ui_tag_requires_coincident_full_frame_extents() {
+        use super::{Extent, compatible_alpha};
+        let a = Extent { left: 0, top: 0, width: 3840, height: 2160 };
+        assert!(compatible_alpha(Some(a), a));
+        assert!(!compatible_alpha(None, a));
+        assert!(!compatible_alpha(Some(a), Extent { width: 2960, height: 1664, ..a }));
+        assert!(!compatible_alpha(Some(a), Extent { left: 1, ..a }));
+        assert!(!compatible_alpha(Some(Extent::default()), Extent::default()));
+    }
+
+    #[test]
+    fn ui_mode_format_and_multiplier_have_distinct_option_keys() {
+        use super::{options_key, UiInput, RECOMPOSE};
+        let alpha = UiInput { scene_format: 24, recompose: false };
+        let full = UiInput { recompose: true, ..alpha };
+        let sdr = UiInput { scene_format: 28, ..full };
+        let mut keys = std::collections::BTreeSet::new();
+        for count in 1..=3 {
+            for ui in [None, Some(alpha), Some(full), Some(sdr)] {
+                let k = options_key(true, count, ui);
+                assert!(keys.insert(k));
+                assert_eq!(k & RECOMPOSE != 0, ui.is_some_and(|v| v.recompose));
+                assert_eq!(options_key(false, count, ui), options_key(false, count, None));
+            }
+        }
+    }
     use super::{dlss_int8_ini, dlss_int8_modes};
 
     #[test]

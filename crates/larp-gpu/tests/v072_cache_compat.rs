@@ -96,9 +96,25 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn translation_inputs() {
     // build() hashes both the translator and shader_cache.rs itself.
+    // Pin the exact HDR branch inputs carried over from v0.7.5 as well as
+    // upstream's inputs. The two caches do not have the same translator key.
+    pin(
+        "v0.7.5 HDR translator",
+        larp_shader::sources().iter().copied().chain([SHADER]),
+        "360c84c379e23a7ef5b7e5f20fcf591190cd08a359d43da961169b77f2e1db41",
+    );
+    // Reconstruct the upstream file by removing just the two hunks already
+    // pinned above (native vignette dispatch and its test).
+    let mut upstream = SHADER.replace("\r\n", "\n");
+    let dispatch = upstream.find("    let strips = larp_shader::emit::postfx_strips_for(container, asked);").unwrap();
+    let keys = upstream.find("/// The key part of a program's rules by hash").unwrap();
+    upstream.replace_range(dispatch..keys, "    larp_shader::emit::postfx_strips_for(container, asked)\n}\n\n");
+    let extra_test = upstream.find("    #[test]\n    fn only_native_hdr_vignette_can_keep_the_full_composite").unwrap();
+    let abi_test = upstream.find("    #[test]\n    fn preparation_and_live_translation_choose_the_same_binding_abi").unwrap();
+    upstream.replace_range(extra_test..abi_test, "");
     pin(
         "translator",
-        larp_shader::sources().iter().copied().chain([SHADER]),
+        larp_shader::sources().iter().copied().chain([upstream.as_str()]),
         "aba1603635fa847a1d9eab5da26648e0e869f393133aea6599a73d11b53b8bba",
     );
     // Per-program rules are deliberately excluded from sources().
@@ -163,15 +179,18 @@ fn pipeline_keys() {
     // because HostPipeline::new intentionally routes only the two NVIDIA
     // sun-tile compute shaders to lean=true without altering fn build or any
     // other pipeline's root signature or blob key.
+    // HDR edition adds b13 space50 exclusively to validated, replaced HDR pixels.
+    // The SDR root, regular shader bundle, descriptor flags and key formats are unchanged.
+    // Freeze this new build function as well as the original non-HDR checks above.
     pin(
-        "root signature and blob inputs",
+        "HDR edition root signature and blob inputs",
         [
             section(HOST, "const RECTANGLES:", "pub(crate) struct Stage"),
             section(HOST, "pub(crate) fn table_srv_range_flags(", "\n}"),
             section(HOST, "fn build(", "let make = |desc:"),
             section(HOST, "fn code_bytes", "\n#[cfg(test)]"),
         ],
-        "2db24ab6b9c578f2bef43044a744bf9f8885f3d6af634f52947f96402f68a82c",
+        "1f990eea80ba301619375b1a3136a04a8b43bc180a058612f0f3d85317136c77",
     );
     // Include the conversion both to and from sampler words, as well as
     // the ordered table and the places appended to the serialized root.

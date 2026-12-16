@@ -26,6 +26,11 @@ import { esc, renderChoices, renderSwitch } from './ui'
 
 const TITLE_CASE: Values = {
   default: 'Auto',
+  renodx: 'RenoDX',
+  'psychov-22': 'PsychoV-22',
+  aces: 'ACES',
+  dice: 'DICE',
+  renodrt: 'RenoDRT',
   borderless: 'Borderless',
   windowed: 'Windowed',
   dlss: 'DLSS',
@@ -224,8 +229,14 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (state.config?.linux?.pins && Object.hasOwn(state.config.linux.pins, key)) {
     return { disabled: true, offHint: t('Pinned in Settings → Game & Launcher') }
   }
+  if (key === 'policeCaptions' && state.config.launch.disableNativeMods) {
+    return { disabled: true }
+  }
   if (state.config.launch.dsInput === 'sdl' && ['dsTriggers', 'dsTriggerStrength', 'dsLightbar'].includes(key)) {
     return { disabled: true }
+  }
+  if (state.config.launch.dsHaptics === false && ['dsHapticLevel', 'dsSpeakerLevel'].includes(key)) {
+    return { disabled: true, offHint: t('USB haptics are off.') }
   }
   const up = settingValue('upscaler')
   const fg = settingValue('frame_generation')
@@ -289,8 +300,12 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     if (fgOff) return { disabled: true, offHint: t('Turn on Frame Generation above to use MFG-Unlocker.') }
     if (gen === 'fsr' || gen === 'xess') return { disabled: true, offHint: t('Only used with DLSS Frame Generation.') }
   }
-  if (hdrSliderFields.includes(key) && settingValue('hdr') !== 'on') {
+  if ((hdrSliderFields.includes(key) || key === 'hdr_tonemap') && settingValue('hdr') !== 'on') {
     return { disabled: true, offHint: t('Turn on HDR10 above to adjust this.') }
+  }
+  if (hdrSliderFields.includes(key) && !['hdr_peak_brightness', 'hdr_black_level', 'hdr_brightness', 'hdr_paper_white'].includes(key)
+    && ['off', 'default', ''].includes(settingValue('hdr_tonemap'))) {
+    return { disabled: true, offHint: t('Choose a tone mapper above to adjust this.') }
   }
   return { disabled: false }
 }
@@ -330,7 +345,7 @@ function formatSliderReadout(
   }
   if (hdrSliderFields.includes(key)) {
     const def = state.definitions.get(key)
-    const nits = key === 'hdr_peak_brightness' || key === 'hdr_paper_white'
+    const nits = key === 'hdr_peak_brightness' || key === 'hdr_paper_white' || key === 'hdr_game_nits'
     const format = (choice: string) => nits ? t('{0} nits', choice) : choice
     const defaultLabel = def?.defaultDetail ? t('Auto ({0})', format(def.defaultDetail)) : t('Default')
     return fovSlider(def?.choices ?? [], val, defaultLabel, format)

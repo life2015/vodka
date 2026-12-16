@@ -16400,6 +16400,9 @@ impl Host {
         }
         // Select one scene for generation, both warp paths, readbacks and direct
         // presentation. The title keeps its unmodified image and temporal history.
+        // Check the title's planes before an optional NR pass substitutes
+        // another texture for the scene. UI always stays in screen space.
+        let mut hud = crate::hud::Frame::new(&shown.texture, size, &over);
         let enhanced = crate::dlss::nr::present(self, shown, size, format);
         let shown = enhanced.as_deref().unwrap_or(shown);
         let texture = &shown.texture;
@@ -16409,7 +16412,7 @@ impl Host {
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
         let dlssfg_t0 = std::time::Instant::now();
-        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
+        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, &mut hud);
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
             p.meter.frame(p.hwnd);
@@ -16458,13 +16461,14 @@ impl Host {
                 list.ResourceBarrier(&[transition(&back, *state, next)]);
                 *state = next;
             };
-            to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
             // Experimental native Frame Warp: runs strictly on the HUDless 3D
             // scene before `planes::record` and `overlay::record` composite the
             // HUD/UI unwarped on top.
-            let sl_warped = crate::dlssfg::take_streamline_warped();
+            let sl_warped = hud.warped.take();
             let direct_warped = if sl_warped.is_none() && !xefg && crate::framewarp::active() {
-                crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
+                // Consume the inputs even on an unpaired present; they must
+                // never move the next UI frame.
+                crate::dlssfg::take_for_framewarp().filter(|_| hud.layout.can_warp()).and_then(|fw_in| {
                     let mut work = crate::framewarp::WarpWork::default();
                     let target = crate::framewarp::record_warp(
                         self,
@@ -16484,14 +16488,34 @@ impl Host {
                 None
             };
             let copy_src = sl_warped.as_ref().or(direct_warped.as_ref()).unwrap_or(texture);
-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+            // The exact HDR pair is drawn directly into the swap chain in one
+            // pass. The untouched scene is a separate SRV, never the target.
+            // Keep COPY_SOURCE when a provider or a diagnostic reads it as such.
+            let pair = match over.as_slice() {
+                [(ui, viewed, _, _)]
+                    if hud.layout == crate::hud::Layout::Paired && !xefg && !read_now
+                        && !cfg!(feature = "diagnostics") && sl_warped.is_none() && direct_warped.is_none() =>
+                {
+                    crate::planes::hdr_pair(&self.device, texture, format, &ui.texture, *viewed)
+                }
+                _ => None,
+            };
+            let access = if pair.is_some() {
+                crate::barriers::ACCESS_SHADER_RESOURCE
+            } else {
+                crate::barriers::ACCESS_COPY_SOURCE
+            };
+            let (mut read, mut unread) = crate::barriers::bracket(shown, access);
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
                 read.extend(there);
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
-            list.CopyResource(&back, copy_src);
+            if pair.is_none() {
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                list.CopyResource(&back, copy_src);
+            }
             if let Some(ref w) = sl_warped {
                 copy.hold(Box::new(w.clone()));
             }
@@ -16500,7 +16524,10 @@ impl Host {
                     copy.hold(Box::new(inputs));
                 }
             }
-            if drawn {
+            if let Some(pair) = &pair {
+                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                pair.record(&self.device, list, self.rtv(0, Some(&back), None), size, crate::hdr::paper_white());
+            } else if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 for plane in &over {
                     crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, true);
@@ -16519,11 +16546,14 @@ impl Host {
             // The layer's panel over the frame, if one shows (expects and leaves `back` in COPY_DEST).
             // When the overlay is hidden, skip the redundant `state -> COPY_DEST` barrier and
             // transition directly `state -> PRESENT` below.
-            let overlay = if crate::overlay::shown() {
+            let overlay = if hud.panels.is_some() || crate::overlay::shown() {
                 if state != D3D12_RESOURCE_STATE_COPY_DEST {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                 }
-                crate::overlay::record(self, list, &back, format, width, height)
+                match hud.panels.take() {
+                    Some(batch) => batch.record(list, &back),
+                    None => crate::overlay::record(self, list, &back, format, width, height),
+                }
             } else {
                 None
             };
