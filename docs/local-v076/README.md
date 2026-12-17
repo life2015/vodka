@@ -10,6 +10,10 @@ The launcher's whole-game Quality preset also changes other options.
 The [interactive map](map-pacing.md) temporarily targets 120 rendered FPS
 on this profile. The stored gameplay setting remains 30 FPS.
 
+The [High shadow changes](high-shadows.md) have separate checks for the
+apartment wall, the elevator and night driving. These checks postdate the
+apartment route comparison below.
+
 ## Apartment routes
 
 Two starts per configuration on Windows 11, i7-13700K, 32 GB and RTX 4090.

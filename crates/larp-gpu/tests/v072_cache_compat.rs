@@ -235,7 +235,7 @@ fn replacement_inputs() {
     pin(
         "replacement sources",
         sources,
-        "58ecdef4c056987374a82507391ec31108994b0fc3a985054c2c2421603e12cd",
+        "56191bcb0ee38acd509c659383a81b0200985091aaaa81b16205f567be582584",
     );
     let build = include_str!("../../../apps/larp/build.rs");
     pin(
@@ -307,45 +307,48 @@ fn shipped_replacements() {
             (name, digest)
         })
         .collect();
-    // Keep the published list intact. Full now reduces both Wave32 halves
-    // of the tile. Its interface and views must still match.
-    assert_eq!(
-        expected.insert(
-            "07c93bfb77fecebb.compute.dxil",
-            "892295ba195c17b764f8d2c6fbe281fdd094bd9204feaa1b4ead236ee704a9c8",
-        ),
-        Some("7cc196a3f7decc337f35036853e84d75bc9d219c416569f6efc86e17f7ddb150")
-    );
+    // Keep the public baseline intact. Only these seven DXIL payloads may
+    // differ in the High shadow build. All interfaces and views stay pinned.
     assert_eq!(expected.len(), 182);
-    // Only the four atlas shaders change with the shared wave reduction.
-    assert_eq!(
-        expected.insert(
+    for (name, published, local) in [
+        (
             "002e93a6cc2aa355.compute.dxil",
-            "4acb8c74c1ef58f8ac8c932005b8ff78b2d35c4418c2f721c3e4a527318206ff",
+            "29a9b3b7e9771f6f13161212b82cc83ec6afad7132f9e17a9f675b0e4d6799e3",
+            "f14e6c00ce78687393242bf034e377e0bf4872e3aaa8add684fc1c463cab8a76",
         ),
-        Some("29a9b3b7e9771f6f13161212b82cc83ec6afad7132f9e17a9f675b0e4d6799e3")
-    );
-    assert_eq!(
-        expected.insert(
+        (
+            "07c93bfb77fecebb.compute.dxil",
+            "7cc196a3f7decc337f35036853e84d75bc9d219c416569f6efc86e17f7ddb150",
+            "381b1393304195248a95c7d1fb0bc9dc84950f91aac8d61c26451c6bbec779eb",
+        ),
+        (
             "0e64f14fae060d04.compute.dxil",
-            "11a4b4eaf90f26e33d3834c4238827ab0f687c7b9e156a7c32878fdd6797abee",
+            "a036d1497769df4aa1af18259cc45afaea24ea9f6331abd96c7150272bc164e7",
+            "6a322ca09dd74c544eb5d21086ae5f2ee51ec9f5c2d0d70a48551e84e0aa7d96",
         ),
-        Some("a036d1497769df4aa1af18259cc45afaea24ea9f6331abd96c7150272bc164e7")
-    );
-    assert_eq!(
-        expected.insert(
+        (
             "96ccb14ef981fd85.compute.dxil",
-            "05c6552e8122994dd100fdb4096ab1f2b83803082714a51203714f00a01ab2cf",
+            "d7c036663398cc2d890d7d87cb618006ae2762d3f50148b7dd0c4cc923721ba0",
+            "6199f61f92de95d4518d5122c5eff73a0438a0633cfad11e74de4befcce04894",
         ),
-        Some("d7c036663398cc2d890d7d87cb618006ae2762d3f50148b7dd0c4cc923721ba0")
-    );
-    assert_eq!(
-        expected.insert(
+        (
+            "b1eb5db361c10621.compute.dxil",
+            "6ef6a2abfaaa9de4b3ab5044cc8d1fdc6829ebaee6ecfd4d8349aedd02a19bce",
+            "14b80d5ad95ce2da1532a367bd389d41508b071563da006df60d482d842b5663",
+        ),
+        (
             "dbdbf36298727135.compute.dxil",
-            "8d8bf3bafef3137e2828fbe93189c31f4daf16491ce48d1b25976f169ba18ee7",
+            "0d7b22c15933e3129e7c94c99827ac9f7b6239e4e39bbfa8a007d493a5178862",
+            "e1a21b5ff2731d4765acaa46c7abbd2f7e65a0cad4593ecc8e38831933dcd2b8",
         ),
-        Some("0d7b22c15933e3129e7c94c99827ac9f7b6239e4e39bbfa8a007d493a5178862")
-    );
+        (
+            "ffd9788ba9fec033.compute.dxil",
+            "709660f7e5ae36dd14028c3a200ecf4ff57af608eb63eebdfa9775f5e19b1fe3",
+            "464568bda8611b669f88a76eac1789a41a074fab243c9d0b5f2f17378906997a",
+        ),
+    ] {
+        assert_eq!(expected.insert(name, local), Some(published), "{name}");
+    }
 
     let mut names = Vec::new();
     for path in files(&dir) {

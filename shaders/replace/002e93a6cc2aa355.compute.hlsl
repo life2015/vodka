@@ -62,6 +62,14 @@ float2 spvUnpackHalf2x16(uint value)
     return f16tof32(uint2(value & 0xffff, value >> 16));
 }
 
+uint localAngularTap(uint seed, uint tap) {
+    uint x=seed&255u, y=(seed>>8u)&255u;
+    uint high=seed&0xffff0000u;
+    if(tap==0u) return seed^65535u;
+    if(tap==1u) return high|(255u-y)|(x<<8u);
+    if(tap==2u) return high|y|((255u-x)<<8u);
+    return seed;
+}
 void comp_main()
 {
     uint4 _92 = asuint(_71_m0[1u]);
@@ -1764,6 +1772,8 @@ void comp_main()
                 }
                 else
                 {
+                    float lightSum=0.0f; uint lightCount=0u;
+                    [loop] for(uint lt=0u; lt<4u; ++lt) {
                     uint _1897 = _215 + 32u;
                     uint _1907 = min(asuint(asfloat(_54.Load<uint>((_165 >> 2u) * 4 + 0))), 999999u);
                     uint _1914 = asuint(asfloat(heap_srv_raw(_1907).Load<uint>(shifted(_1907, (min(_1897, 2147483584u) >> 2u) * 4 + 0))));
@@ -1775,6 +1785,7 @@ void comp_main()
                     float _1984 = _1983.x;
                     float _2002 = 0.5f * _909;
                     uint _2006 = asuint(heap_buf(min(asuint(asfloat(_54.Load<uint>((min((((_112 + 1312u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u)).Load(min(((((_316 << 13u) & 114688u) | (16256u & (uint(_667) << 7u))) | (127u & uint(_674))), 134217727u)).x);
+                    _2006 = localAngularTap(_2006, lt);
                     uint _2012 = asuint(asfloat(heap_srv_raw(_1907).Load<uint>(shifted(_1907, (min((_215 + 128u), 2147483584u) >> 2u) * 4 + 0))));
                     bool _2018 = 1u == (3u & _500);
                     float _2019 = 0.004999999888241291046142578125f * _2002;
@@ -1837,6 +1848,13 @@ void comp_main()
                     float2 _2168 = spvUnpackHalf2x16(_1893 & 65535u);
                     float _2169 = _2168.x;
                     float _2176 = (((1008981770u | _2147) & 2147483647u) == 0u) ? asfloat(1008981770u & _2147) : max(0.00999999977648258209228515625f, _2146);
+                    // Preserve small lights. Bound only excessive search extent in the ray sample.
+                    float projectedUnit=abs(table_cbv(asuint(asfloat(_54.Load<uint>((_119 >> 2u) * 4 + 0))), 12u).x * _909);
+                    float majorRadius=max(_2108, _2176);
+                    if(isfinite(projectedUnit) && projectedUnit>1e-7f && majorRadius>0.0f){
+                        float ratio=clamp(projectedUnit*12.0f/majorRadius,0.12f,1.0f);
+                        _2108*=ratio; _2176*=ratio;
+                    }
                     uint _2177 = _1893 >> 30u;
                     float _2187 = (((_2163 | _2077) & 2147483647u) == 0u) ? asfloat(_2163 & _2077) : max(_2162, asfloat(_2077));
                     uint _2188 = asuint(_2187);
@@ -3349,7 +3367,7 @@ void comp_main()
                         }
                         case 1:
                         {
-                            return;
+                            if(lt==3u) return; else continue;
                         }
                         default:
                         {
@@ -3390,6 +3408,10 @@ void comp_main()
                     _18962 = _18961;
                     _18970 = _18969;
                     _18978 = _18977;
+                        float vTap=asfloat(_18978);
+                        if(isfinite(vTap)&&vTap>=0.0f&&vTap<=1.0f) { lightSum+=vTap; ++lightCount; }
+                    }
+                    if(lightCount==4u) _18978=asuint(saturate(lightSum*0.2500000f));
                 }
                 _18939 = _18938;
                 _18947 = _18946;
@@ -3890,7 +3912,7 @@ void comp_main()
                     float _16216 = asfloat(_15284) - _16215;
                     uint _16221 = 1077936128u | _16213;
                     uint _16228 = _16210 ? asuint(((_16221 & 2147483647u) == 0u) ? asfloat(_16221) : min(3.0f, asfloat(_16213))) : (_16206 ? 1065353216u : _15978);
-                    float _16230 = 1.0f / asfloat(_16228);
+                    float _16230 = max(1.0000f, 1.0f / asfloat(_16228)); // Bound temporal feedback for valid, measured samples.
                     _16239 = _16210 ? 0u : _16004;
                     _16240 = _16210 ? asuint(mad(asfloat(_16210 ? asuint(_16230) : _16199), asfloat(_16210 ? asuint(_16216) : _16004), _16215)) : (_16206 ? _15284 : _15979);
                     _16241 = _16228;
@@ -4179,7 +4201,7 @@ void comp_main()
                     float _16961 = asfloat(_15284) - _16960;
                     uint _16966 = 1077936128u | _16958;
                     uint _16972 = _16955 ? asuint(((_16966 & 2147483647u) == 0u) ? asfloat(_16966) : min(3.0f, asfloat(_16958))) : (_16951 ? 1065353216u : _16726);
-                    float _16974 = 1.0f / asfloat(_16972);
+                    float _16974 = max(1.0000f, 1.0f / asfloat(_16972)); // Bound temporal feedback for valid, measured samples.
                     _16983 = _16955 ? 0u : _16732;
                     _16984 = 1086324736u;
                     _16985 = _16955 ? asuint(mad(asfloat(_16955 ? asuint(_16974) : _16732), asfloat(_16955 ? asuint(_16961) : _16944), _16960)) : (_16951 ? _15284 : _16725);
