@@ -1361,7 +1361,11 @@ mod generation_tests {
             access.recheck_scratch(dest, gpu, range, 1024)?;
             Some(v.record_on(1024, true, 3))
         };
-        assert!(prepare(super::title_scratch(0, &[], 256)).is_none());
+        assert!(super::title_scratch(0, &[], 256, None).is_none());
+        let mut used = 0;
+        assert!(super::title_scratch(0, &[], 256, Some((&mut used, 64))).is_none());
+        assert_eq!(used, 0);
+        assert!(prepare(None).is_none());
         assert!(prepare(super::checked_title_scratch(0x1001, 1024, 256)).is_none());
         assert!(prepare(super::checked_title_scratch(0x1000, 512, 256)).is_none());
         assert!(!COPY_ACCESS.lock().unwrap().contains_key(&dest));
@@ -3264,8 +3268,7 @@ struct Job {
     /// retain the exact range checked by [`placed`] until recording.
     placement: Placement,
     /// A build's: its range of the title's scratch buffer, the host address and the bytes
-    /// ([`title_scratch`]). `None` for a rehydrate's: the title gives a rehydrate no scratch,
-    /// and the layer's own is used.
+    /// ([`title_scratch`]). `None` uses layer scratch for rehydrations and eligible BLAS rebuilds.
     scratch: Option<(u64, u64)>,
     /// Where the title asks for the structure's compacted size (its post-build
     /// descriptions' destinations).
@@ -3285,7 +3288,7 @@ struct Job {
 /// Each structure is built at its destination, in the block of the title's structure memory
 /// it lies in, when its host size fits the range the title gave it ([`placed`], decided here,
 /// where no lock of the layer is held: the arena's entries take a lock of the title's), with
-/// the scratch the title gave it ([`title_scratch`]).
+/// the title scratch or, for a missing bottom-level refit source, bounded layer scratch.
 pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let count = u64::from(count.min(4096));
     if off() {
@@ -3299,6 +3302,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     // the call begins.
     let scratches: Vec<u64> = (0..count).map(|i| read::<u64>(descs as u64 + i * 80 + 0x28).unwrap_or(0)).collect();
     let ordered_scratches = ordered_scratch_addresses(&scratches);
+    let mut rebuild_bytes = 0u64;
     let amd = larp_shader::emit::host_is_amd();
     let mut jobs = Vec::new();
     for i in 0..count {
@@ -3316,9 +3320,12 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             // In particular a Radeon compaction-flag mismatch promotes the
             // refit to a full build. Place an oversized BLAS in a slab now,
             // while it is safe to consult the title's allocation table.
+            let mut lost_bottom = false;
             let standing = if job.flags & PERFORM_UPDATE != 0 {
                 let m = map_read();
-                m.as_ref().and_then(|m| m.get(&dest)).and_then(|s| {
+                let source = m.as_ref().and_then(|m| m.get(&dest));
+                lost_bottom = !job.top && source.is_none();
+                source.and_then(|s| {
                     let flags = resolved_build_flags(job.flags, Some(s.update_source()), job.top, job.geom_sig, amd);
                     (flags & PERFORM_UPDATE != 0).then_some(s.size)
                 })
@@ -3331,10 +3338,16 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
             let scratch_need = job.scratch_size(standing.is_some());
-            let Some(scratch) = title_scratch(scratches[i as usize], &ordered_scratches, scratch_need) else { continue };
+            let extra = lost_bottom.then_some((&mut rebuild_bytes, job.scratch_size(true)));
+            let Some(scratch) = title_scratch(scratches[i as usize], &ordered_scratches, scratch_need, extra) else {
+                continue;
+            };
             let Some(placement) = placed(dest, need, job.top, what) else { continue };
             job.placement = placement;
-            job.scratch = Some(scratch);
+            job.scratch = match scratch {
+                BuildScratch::Title(s) => Some(s),
+                BuildScratch::Local => None,
+            };
             jobs.push(job);
         }
     }
@@ -3363,6 +3376,70 @@ fn checked_title_scratch(gpu: u64, range: u64, need: u64) -> Option<(u64, u64)> 
     None
 }
 
+/// Pay for an isolated scratch allocation only for a short, otherwise valid
+/// BLAS refit buffer when a missing source requires building from scratch.
+/// Reserve enough for either outcome: the standing structure is looked up
+/// again when the batch is recorded. The command list holds a disjoint range
+/// in the same UAV used by the rehydration path until the GPU completes.
+fn reserve_rebuild(gpu: u64, range: u64, full: u64, update: u64, reserved: &mut u64) -> bool {
+    let largest = full.max(update);
+    if gpu == 0
+        || !gpu.is_multiple_of(256)
+        || range == 0
+        || range >= full
+        || largest > 16 * 1024 * 1024
+    {
+        return false;
+    }
+    let Some(next) = reserved.checked_add(largest.next_multiple_of(256)) else {
+        return false;
+    };
+    if next > 64 * 1024 * 1024 {
+        return false;
+    }
+    *reserved = next;
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn local_scratch_only_for_valid_short_refits() {
+    let mut n = 0;
+    for (gpu, len, full, update) in [
+        (0, 64, 1024, 64),
+        (0x1002, 256, 1024, 256),
+        (0x1000, 0, 1024, 0),
+        (0x1000, 1024, 1024, 256),
+        (0x2000, 2048, 1024, 256),
+        (0x1000, 16, 17 * 1024 * 1024, 16),
+        (0x1000, 256, 1024, 17 * 1024 * 1024),
+    ] {
+        assert!(!reserve_rebuild(gpu, len, full, update, &mut n));
+        assert_eq!(n, 0);
+    }
+    assert!(reserve_rebuild(0x1000, 256, 1025, 256, &mut n));
+    assert_eq!(n, 1280);
+    assert!(reserve_rebuild(0x2000, 512, 1024, 1281, &mut n));
+    assert_eq!(n, 1280 + 1536);
+    let mut total = 0;
+    for _ in 0..4 {
+        assert!(reserve_rebuild(
+            0x2000,
+            256,
+            16 * 1024 * 1024,
+            256,
+            &mut total
+        ));
+    }
+    assert!(!reserve_rebuild(0x1000, 256, 512, 128, &mut total));
+    assert_eq!(total, 64 * 1024 * 1024);
+}
+
+enum BuildScratch {
+    Title((u64, u64)),
+    Local,
+}
+
 /// The scratch the title gave the build: its address `at` in the
 /// title's scratch buffer (`rt_BuildBvhBatch_dup` hands each build of a batch the next range
 /// of it, on 256 bytes, of the size its prebuild returned, the host's), as the host address
@@ -3373,7 +3450,12 @@ fn checked_title_scratch(gpu: u64, range: u64, need: u64) -> Option<(u64, u64)> 
 /// (`crate::shadow`, `owned_copy`), kept by the list it is used on; between batches that
 /// reuse the buffer the title puts an unordered access barrier, as on the console. Refused,
 /// counted, when missing, unowned, misaligned or too short.
-fn title_scratch(at: u64, all: &[u64], need: u64) -> Option<(u64, u64)> {
+fn title_scratch(
+    at: u64,
+    all: &[u64],
+    need: u64,
+    extra: Option<(&mut u64, u64)>,
+) -> Option<BuildScratch> {
     if at == 0 {
         C[C_SCRATCH_NONE].fetch_add(1, Ordering::Relaxed);
         return None;
@@ -3391,9 +3473,14 @@ fn title_scratch(at: u64, all: &[u64], need: u64) -> Option<(u64, u64)> {
     };
     let left = copy.left(at);
     let range = scratch_range(all, at, left);
+    if let Some((used, update)) = extra
+        && reserve_rebuild(copy.gpu(at), range, need, update, used)
+    {
+        return Some(BuildScratch::Local);
+    }
     let scratch = checked_title_scratch(copy.gpu(at), range, need)?;
     COPIES.with(|c| c.borrow_mut().push((copy, at, range)));
-    Some(scratch)
+    Some(BuildScratch::Title(scratch))
 }
 
 fn ordered_scratch_addresses(addresses: &[u64]) -> std::borrow::Cow<'_, [u64]> {
@@ -5191,7 +5278,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if descs.is_empty() {
         return finish_preparation();
     }
-    // The layer's scratch, for a rehydrate call's builds.
+    // Disjoint layer scratch ranges for rehydrations and promoted BLAS builds.
     SCRATCH_MOST.fetch_max(scratch_len, Ordering::Relaxed);
     let scratch = if scratch_len == 0 {
         None
