@@ -3960,7 +3960,7 @@ void comp_main()
                     _21057 = _21056;
                         local_shadow_add(asfloat(_21001), lightSum, lightCount);
                     }
-                    if (lightCount == 4u) _21001 = asuint(saturate(0.25f * lightSum));
+                    _21001 = local_shadow_resolve(_21001, lightSum, lightCount);
                 }
                 _20970 = _20969;
                 _20978 = _20977;
@@ -4617,7 +4617,7 @@ void comp_main()
                     float _16335 = asfloat(_15394) - _16334;
                     uint _16340 = 1077936128u | _16332;
                     uint _16347 = _16329 ? asuint(((_16340 & 2147483647u) == 0u) ? asfloat(_16340) : min(3.0f, asfloat(_16332))) : (_16325 ? 1065353216u : _16098);
-                    float _16349 = local_shadow_weight(asfloat(_16347));
+                    float _16349 = LOCAL_SHADOW_CURRENT_WEIGHT;
                     uint _16355 = asuint(mad(asfloat(_16329 ? asuint(_16349) : _16119), asfloat(_16329 ? asuint(_16335) : _16318), _16334));
                     _16359 = _16329 ? 0u : _16119;
                     _16360 = _16329 ? _16355 : _16096;
@@ -4919,7 +4919,7 @@ void comp_main()
                     float _17088 = asfloat(_15394) - _17087;
                     uint _17093 = 1077936128u | _17085;
                     uint _17099 = _17082 ? asuint(((_17093 & 2147483647u) == 0u) ? asfloat(_17093) : min(3.0f, asfloat(_17085))) : (_17078 ? 1065353216u : _16853);
-                    float _17101 = local_shadow_weight(asfloat(_17099));
+                    float _17101 = LOCAL_SHADOW_CURRENT_WEIGHT;
                     _17110 = _17082 ? 0u : _16878;
                     _17111 = _17082 ? asuint(mad(asfloat(_17082 ? asuint(_17101) : _17071), asfloat(_17082 ? asuint(_17088) : _16878), _17087)) : (_17078 ? _15394 : _16852);
                     _17112 = _17099;
@@ -5202,7 +5202,7 @@ void comp_main()
                     float _17824 = asfloat(_15394) - _17823;
                     uint _17829 = 1077936128u | _17821;
                     uint _17835 = _17818 ? asuint(((_17829 & 2147483647u) == 0u) ? asfloat(_17829) : min(3.0f, asfloat(_17821))) : (_17814 ? 1065353216u : _17588);
-                    float _17837 = local_shadow_weight(asfloat(_17835));
+                    float _17837 = LOCAL_SHADOW_CURRENT_WEIGHT;
                     _17846 = _17818 ? asuint(mad(asfloat(_17818 ? asuint(_17837) : _17807), asfloat(_17818 ? asuint(_17824) : _17614), _17823)) : (_17814 ? _15394 : _17589);
                     _17847 = _17818 ? 0u : _17614;
                     _17848 = _17835;
@@ -5487,7 +5487,7 @@ void comp_main()
                     float _18557 = asfloat(_15394) - _18556;
                     uint _18562 = 1077936128u | _18554;
                     uint _18568 = _18551 ? asuint(((_18562 & 2147483647u) == 0u) ? asfloat(_18562) : min(3.0f, asfloat(_18554))) : (_18547 ? 1065353216u : _18320);
-                    float _18570 = local_shadow_weight(asfloat(_18568));
+                    float _18570 = LOCAL_SHADOW_CURRENT_WEIGHT;
                     _18579 = _18551 ? 0u : _18327;
                     _18580 = asuint(_18534);
                     _18581 = _18568;

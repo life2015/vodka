@@ -36,10 +36,13 @@ void local_shadow_add(float visibility, inout float sum, inout uint count)
     }
 }
 
-// The existing valid-measurement blend has a sample count in [1, 3].
-// Give the current four-ray measurement full weight. Missing measurements
-// continue through the original reconstruction and history fallback paths.
-float local_shadow_weight(float count)
+// The original ray runs last. Preserve its bits (including invalid sentinels)
+// if a probe exited early or any visibility was invalid.
+uint local_shadow_resolve(uint original, float sum, uint count)
 {
-    return max(1.0f, 1.0f / count);
+    return count == 4u ? asuint(saturate(0.25f * sum)) : original;
 }
+
+// A measured pixel takes the current value, without temporal smoothing,
+// even if only the original ray survived. Untraced pixels keep their history path.
+static const float LOCAL_SHADOW_CURRENT_WEIGHT = 1.0f;

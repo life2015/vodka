@@ -221,7 +221,7 @@ fn replacement_inputs() {
             section(build, "fn replacements()", "compile_pending(jobs,").to_owned(),
         ]),
         // Includes the local shadow sampling and filter changes pinned below.
-        "f10aa54c25619f77eecf81951f5ddc7b117795768e9dea33c9c6d06d3b4322b7",
+        "e51a9b40b1170b2f18fa1a9e1ecf0d5b9f5844280518a9f30ae90431c936d57c",
     );
 }
 
@@ -288,19 +288,19 @@ fn shipped_replacements() {
     for (file, digest) in [
         (
             "002e93a6cc2aa355.compute.dxil",
-            "e56822367c4760f938fa10965338a00dc289f3bd31d0870b2b42556846a240fb",
+            "e73b045f6c335a091dc2f98b78389071dde9f31ee77312da2009708676e02829",
         ),
         (
             "07c93bfb77fecebb.compute.dxil",
-            "062245db36430ec5c0ea121ac2ee783eba6bc443825ade960d6150b78f627850",
+            "d0d02d4b2c93b542da3d22279c1b9d899f5006b0f4d60dfe1613c31519e1e1df",
         ),
         (
             "0e64f14fae060d04.compute.dxil",
-            "7b4f4708a0051d1018f3f907a7b8574fc35fe23566f7f819f48547f5bda802f6",
+            "8c6a71393e860b524bfa797b3c8b2867eb4767a24b38dabd487bb885cc4aa51c",
         ),
         (
             "96ccb14ef981fd85.compute.dxil",
-            "6276297d00e788345427819c07214b5f61f7280fc13b8755f2703c47b2238072",
+            "e7e82231c9f3bca96f8ae745d55da5e8ec6fc2ee0a65ee513d963eee67c4903f",
         ),
         (
             "b1eb5db361c10621.compute.dxil",
@@ -308,7 +308,7 @@ fn shipped_replacements() {
         ),
         (
             "dbdbf36298727135.compute.dxil",
-            "ddc2a858c9e4f61c0c72d6d7cda88adf15b166469bc937fe584bb8a1e18e9c93",
+            "ee78915789212e0408cdc4d14d845a3e5e08321f141f948e457537a9723bde16",
         ),
     ] {
         *expected.get_mut(file).unwrap() = digest;
