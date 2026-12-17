@@ -101,15 +101,15 @@ fn translation_inputs() {
     pin(
         "v0.7.7 HDR translator",
         larp_shader::sources().iter().copied().chain([SHADER]),
-        "e18142f95eee46a91d848d9833dabacff23d11c49c714d5e2469383c64ad3b43",
+        "9c6c3ca8c3735472172e1ad925c091c29031accc67751097974492b5e60a2c21",
     );
     // Reconstruct the upstream file by removing just the two hunks already
-    // pinned above (native vignette dispatch and its test).
+    // pinned above (native edge control dispatch and its test).
     let mut upstream = SHADER.replace("\r\n", "\n");
     let dispatch = upstream.find("    let strips = larp_shader::emit::postfx_strips_for(container, asked);").unwrap();
     let keys = upstream.find("/// The key part of a program's rules by hash").unwrap();
     upstream.replace_range(dispatch..keys, "    larp_shader::emit::postfx_strips_for(container, asked)\n}\n\n");
-    let extra_test = upstream.find("    #[test]\n    fn only_native_hdr_vignette_can_keep_the_full_composite").unwrap();
+    let extra_test = upstream.find("    #[test]\n    fn only_native_hdr_edge_controls_can_keep_the_full_composite").unwrap();
     let abi_test = upstream.find("    #[test]\n    fn preparation_and_live_translation_choose_the_same_binding_abi").unwrap();
     upstream.replace_range(extra_test..abi_test, "");
     pin(

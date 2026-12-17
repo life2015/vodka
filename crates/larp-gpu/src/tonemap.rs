@@ -24,7 +24,7 @@ const DEFAULTS: [f32; WORDS] = [
     1.0, 1.0, 1.0, 0.0,    // hue correction, grade, vignette, flags
     100.0, 0.0, 0.0, 0.0,  // white clip, gamma, hue space, per-channel
     0.0, 1.0, 0.0, 1.0,    // restoration, saturation, grade hue, RenoDX upgrade
-    1.0, 0.0, 0.0, 0.0,    // PQ dither + padding
+    1.0, 0.0, 0.0, 0.0,    // PQ dither, scene gradient removal, padding
     0.0, 0.0, 0.0, 0.0,
 ];
 
@@ -94,7 +94,7 @@ fn paired(frame: u64, other: u64) -> bool {
     other != u64::MAX && frame.saturating_sub(other) <= 12
 }
 
-fn scene_settings(mut v: [f32; WORDS], no_vignette: bool) -> [f32; WORDS] {
+fn scene_settings(mut v: [f32; WORDS], no_vignette: bool, no_gradient: bool) -> [f32; WORDS] {
     if no_vignette {
         if v[0] < 0.0 {
             // The vignette branch also checks rdx_flags. With grading off,
@@ -107,6 +107,8 @@ fn scene_settings(mut v: [f32; WORDS], no_vignette: bool) -> [f32; WORDS] {
         }
         v[14] = 0.0;
     }
+    // c6.y must agree with the exposure grid even when the grade is disabled.
+    v[25] = if no_gradient { 1.0 } else { 0.0 };
     v
 }
 
@@ -122,15 +124,20 @@ pub(crate) fn constants(pq: bool) -> [u32; WORDS] {
         here.store(frame, Relaxed);
     }
     let display = crate::hdr::display_info().map_or(1000.0, |l| l[1]);
-    let no_vignette = !pq && crate::shader_cache::postfx_asked().vignette;
-    let words = pack(scene_settings(values(), no_vignette), display, larp_shader::emit::heap_view_slot(), active);
+    let options = if pq {
+        values()
+    } else {
+        let effects = crate::shader_cache::postfx_asked();
+        scene_settings(values(), effects.vignette, effects.gradient)
+    };
+    let words = pack(options, display, larp_shader::emit::heap_view_slot(), active);
     let count = counter.fetch_add(1, Relaxed) + 1;
     if matches!(count, 1 | 10 | 120) || count.is_multiple_of(1800) {
         tracing::info!(
             pass = if pq { "PQ" } else { "scene" }, count, frame,
             mapper = f32::from_bits(words[0]), peak_nits = f32::from_bits(words[1]),
             scene_nits = f32::from_bits(words[2]), hud_nits = crate::hdr::paper_white(),
-            enabled = words[15] != 0, heap = words[3], "HDR native draw (b13 space50)"
+            enabled = words[15] != 0, remove_gradient = words[25] != 0, heap = words[3], "HDR native draw (b13 space50)"
         );
     }
     words
@@ -161,22 +168,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gradient_switch_is_scene_only_and_independent_of_pq_pairing() {
+        for mapper in [-1.0, 5.0, 6.0] {
+            let mut v = DEFAULTS;
+            v[0] = mapper;
+            for vignette in [false, true] {
+                for paired in [false, true] {
+                    let base = pack(scene_settings(v, vignette, false), 750.0, 42, paired);
+                    let mut on = pack(scene_settings(v, vignette, true), 750.0, 42, paired);
+                    assert_eq!(on[25], 1.0f32.to_bits());
+                    assert_eq!(base[25], 0);
+                    on[25] = 0;
+                    assert_eq!(on, base);
+                    assert_eq!(pack(v, 750.0, 42, paired)[25], 0);
+                }
+            }
+        }
+        assert_eq!(bounded(25, 1.0), None);
+    }
+
+    #[test]
     fn no_vignette_keeps_hdr_grading_and_vanilla_shoulder_independent() {
         let mut v = DEFAULTS;
         v[0] = 5.0;
         v[1] = 750.0;
         v[4] = 1.12;
-        let mut changed = scene_settings(v, true);
+        let mut changed = scene_settings(v, true, false);
         assert_eq!(changed[14], 0.0);
         changed[14] = v[14];
         assert_eq!(changed, v);
         v[0] = -1.0;
-        let neutral = pack(scene_settings(v, true), 750.0, 123, true);
+        let neutral = pack(scene_settings(v, true, false), 750.0, 123, true);
         assert_eq!((neutral[0], neutral[14], neutral[15]), (0, 0, 1.0f32.to_bits()));
         assert_eq!(neutral[4], 1.0f32.to_bits());
         assert_eq!(neutral[2], 203f32.to_bits());
-        assert_eq!(pack(scene_settings(v, false), 750.0, 123, true)[15], 0);
-        assert_eq!(pack(scene_settings(v, true), 750.0, 123, false)[15], 0);
+        assert_eq!(pack(scene_settings(v, false, false), 750.0, 123, true)[15], 0);
+        assert_eq!(pack(scene_settings(v, true, false), 750.0, 123, false)[15], 0);
     }
 
     #[test]

@@ -142,6 +142,9 @@ cbuffer RenoDXConfig : register(b13, space50)
     float rdx_color_grade_strength; // 3D LUT color grade strength (0.0..1.0)
     float rdx_vignette_strength;    // HDR vignette strength (0.0=removed, 1.0=vanilla)
     float rdx_flags;                // > 0.5 = active
+    float4 rdx_pq_controls[2];      // c4..c5 are reserved for the PQ encoder.
+    float rdx_pq_dither;
+    float rdx_remove_gradient;      // c6.y, shared with the host at word 25.
 };
 
 static const float3 RDX_AP1_LUMA = float3(0.272228718f, 0.674081683f, 0.0536895208f);
@@ -635,6 +638,13 @@ void frag_main()
     float _1142 = mad(_69, rdx_dm_uv.x, _1136);
     float _1143 = mad(_70, rdx_dm_uv.x, _1138);
     float _1144 = mad(_71, rdx_dm_uv.x, _1132);
+    // Match the title grid when dark edges are off. Neutralize only the
+    // two RGB gradient factors, before the local exposure lookup.
+    if (rdx_remove_gradient > 0.5f)
+    {
+        _970 = _971 = _964 = 1.0f;
+        _1144 = _1143 = _1142 = 1.0f;
+    }
     precise float _72 = _970 * _761;
     float _1148 = ((_970 == 0.0f) || (_761 == 0.0f)) ? 0.0f : _72;
     precise float _73 = _971 * _762;

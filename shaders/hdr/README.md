@@ -1,4 +1,4 @@
-# Native HDR for the local 0.7.5 build
+# Native HDR for the local 0.7.7 build
 
 This is a local integration. No game, save, translation database, driver package or frame-generation DLL is part of this source change.
 
@@ -21,3 +21,9 @@ See the capture logs for separate HDR display, scene, PQ, DLSS-G, Frame Warp and
 For an offline build of the HDR pipeline cache on an SDR monitor use the configured HDR profile and set LARP_PRELOAD_HDR=1 only for the prepare-shaders --pipelines process. The runtime never reads this flag when starting the game. The two variant sets use separate manifests under the same cache.
 
 Set LARP_PRELOAD_HISTORY=1 for a full hardware preparation when a previous gameplay cache is available. After validating shader containers this also queues the recorded graphics, compute and quad combinations and waits for them to finish. The history stage never starts the game or mounts a save.
+
+## Screen edges and local exposure
+
+The twelve embedded scene shaders handle the vignette and screen gradients independently. With dark screen edges off, the scene uses unit RGB factors before the local exposure lookup. The exposure grid still goes through the original translator correction. Both sides must agree. The gradient switch uses word 25 of b13 space50 and stays active even if tone mapping is disabled. The two PQ output shaders are unchanged.
+
+For a live HDR check, inspect the scene and PQ passes during gameplay. Both should report enabled=true when grading is active. With dark edges off, the scene should also report remove_gradient=true. The title screen can use the PQ pass alone.

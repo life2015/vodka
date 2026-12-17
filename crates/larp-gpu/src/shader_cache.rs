@@ -697,18 +697,20 @@ pub(crate) fn postfx_strips(container: &[u8]) -> Strips {
         return Strips::default();
     }
     let strips = larp_shader::emit::postfx_strips_for(container, asked);
-    // The twelve HDR composites already implement the vignette control in
+    // The twelve HDR composites handle both vignette and screen gradients in
     // b13. Stripping their translated fallback instead would discard RenoDX
     // and leave the final PQ encoder without a matching scene. Decide here
     // so the warm cache, binding ABI and live pipeline use the same code.
     translated_strips(strips, || {
         let hex = blake3::hash(container).to_hex();
-        crate::shader_replace::hdr_controls_vignette(&hex[..16])
+        crate::shader_replace::hdr_controls_edges(&hex[..16])
     })
 }
 
 fn translated_strips(strips: Strips, native: impl FnOnce() -> bool) -> Strips {
-    if strips == (Strips { vignette: true, ..Strips::default() }) && native() {
+    // The exposure grid is a compute shader and must still use the translator
+    // patch. Only our matching embedded pixel programs supply both controls.
+    if (strips.vignette || strips.gradient) && !strips.dof && !strips.heat_haze && native() {
         Strips::default()
     } else {
         strips
@@ -1452,17 +1454,21 @@ mod tests {
     }
 
     #[test]
-    fn only_native_hdr_vignette_can_keep_the_full_composite() {
-        let vignette = Strips { vignette: true, ..Strips::default() };
-        assert_eq!(translated_strips(vignette, || true), Strips::default());
-        assert_eq!(translated_strips(vignette, || false), vignette);
-        for other in [
-            Strips::default(),
-            Strips { gradient: true, ..vignette },
-            Strips { heat_haze: true, ..vignette },
-            Strips { dof: true, ..vignette },
-        ] {
-            assert_eq!(translated_strips(other, || unreachable!()), other);
+    fn only_native_hdr_edge_controls_can_keep_the_full_composite() {
+        for mask in 0u8..16 {
+            let effects = Strips {
+                vignette: mask & 1 != 0,
+                gradient: mask & 2 != 0,
+                dof: mask & 4 != 0,
+                heat_haze: mask & 8 != 0,
+            };
+            // Covers the exposure grid and every other non-native program.
+            assert_eq!(translated_strips(effects, || false), effects);
+            if (1..=3).contains(&mask) {
+                assert_eq!(translated_strips(effects, || true), Strips::default());
+            } else {
+                assert_eq!(translated_strips(effects, || unreachable!()), effects);
+            }
         }
     }
 

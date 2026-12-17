@@ -1201,7 +1201,7 @@ pub(crate) fn hdr_grade(hash: &str, stage: &str) -> Option<bool> {
     Some(crate::tonemap::PQ.contains(&hash))
 }
 
-pub(crate) fn hdr_controls_vignette(hash: &str) -> bool {
+pub(crate) fn hdr_controls_edges(hash: &str) -> bool {
     crate::tonemap::PROGRAMS.iter().any(|(id, _)| hash == *id)
         && matches!(FOLDER.get(), Some(Ok(_)))
         && hdr_grade(hash, "pixel") == Some(false)
