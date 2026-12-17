@@ -23,6 +23,9 @@ use crate::host::host;
 
 #[path = "compiler_guard.rs"]
 pub(crate) mod compiler_guard;
+#[path = "hdr_check.rs"]
+mod hdr_check;
+pub use hdr_check::check_offline_pixel;
 
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
@@ -571,6 +574,8 @@ pub(crate) struct Stage {
     pub(crate) shader: Arc<Shader>,
     /// The root parameter of its user data, and its size in dwords.
     pub(crate) user_data: Option<(u32, u32)>,
+    /// b13 space50 (root parameter, PQ output instead of composite).
+    pub(crate) hdr_grade: Option<(u32, bool)>,
     /// Root parameters of its root views: (title root parameter, ours).
     pub(crate) root_cbvs: Vec<(u8, u32)>,
     /// Promoted static table CBVs: (table root parameter, table entry index, ours).
@@ -1305,6 +1310,7 @@ impl HostPipeline {
             let mut stage = Stage {
                 shader: shader.clone(),
                 user_data: None,
+                hdr_grade: None,
                 root_cbvs: Vec::new(),
                 promoted_cbvs: Vec::new(),
                 promoted_srvs: Vec::new(),
@@ -1325,6 +1331,22 @@ impl HostPipeline {
                 lean: stage_lean,
                 plan: translated.plan(),
             };
+            if translated.replaced && !stage_fallback && !stage_lean && !quad
+                && let Some(pq) = crate::shader_replace::hdr_grade(&shader.hash, shader.stage)
+            {
+                stage.hdr_grade = Some((params.len() as u32, pq));
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Constants: D3D12_ROOT_CONSTANTS {
+                            ShaderRegister: crate::tonemap::REGISTER,
+                            RegisterSpace: crate::tonemap::SPACE,
+                            Num32BitValues: crate::tonemap::WORDS as u32,
+                        },
+                    },
+                    ShaderVisibility: visibility,
+                });
+            }
             let dwords = t.user_data_dwords();
             if dwords > 0 {
                 stage.user_data = Some((params.len() as u32, dwords));
@@ -1720,6 +1742,10 @@ impl HostPipeline {
                 if pair && can_fallback {
                     return Self::build(shaders, g, quad, true, LeanStages::None);
                 }
+            }
+            if can_fallback && bound.iter().any(|stage| stage.hdr_grade.is_some()) {
+                tracing::warn!(root_dwords, "HDR root budget exceeded, using the translation");
+                return Self::build(shaders, g, quad, true, lean);
             }
             return refuse("root signature still exceeds 64 DWORDs", shaders);
         }
@@ -2586,6 +2612,7 @@ mod tests {
         Stage {
             shader,
             user_data: Some((0, 8)),
+            hdr_grade: None,
             root_cbvs: vec![(1, 1)],
             promoted_cbvs: vec![(2, 0, 2)],
             root_srvs: vec![

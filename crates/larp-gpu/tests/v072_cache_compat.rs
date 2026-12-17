@@ -96,9 +96,25 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn translation_inputs() {
     // build() hashes both the translator and shader_cache.rs itself.
+    // Pin the local HDR translation inputs as well as
+    // upstream's inputs. The two caches do not have the same translator key.
+    pin(
+        "v0.7.7 HDR translator",
+        larp_shader::sources().iter().copied().chain([SHADER]),
+        "e18142f95eee46a91d848d9833dabacff23d11c49c714d5e2469383c64ad3b43",
+    );
+    // Reconstruct the upstream file by removing just the two hunks already
+    // pinned above (native vignette dispatch and its test).
+    let mut upstream = SHADER.replace("\r\n", "\n");
+    let dispatch = upstream.find("    let strips = larp_shader::emit::postfx_strips_for(container, asked);").unwrap();
+    let keys = upstream.find("/// The key part of a program's rules by hash").unwrap();
+    upstream.replace_range(dispatch..keys, "    larp_shader::emit::postfx_strips_for(container, asked)\n}\n\n");
+    let extra_test = upstream.find("    #[test]\n    fn only_native_hdr_vignette_can_keep_the_full_composite").unwrap();
+    let abi_test = upstream.find("    #[test]\n    fn preparation_and_live_translation_choose_the_same_binding_abi").unwrap();
+    upstream.replace_range(extra_test..abi_test, "");
     pin(
         "translator",
-        larp_shader::sources().iter().copied().chain([SHADER]),
+        larp_shader::sources().iter().copied().chain([upstream.as_str()]),
         "84489667448adc8f620585c604c8ce3a124e623e561048bea47cee5e75f8ed4b",
     );
     // Per-program rules are deliberately excluded from sources().
@@ -163,15 +179,18 @@ fn pipeline_keys() {
     // because HostPipeline::new intentionally routes only the two NVIDIA
     // sun-tile compute shaders to lean=true without altering fn build or any
     // other pipeline's root signature or blob key.
+    // HDR edition adds b13 space50 exclusively to validated, replaced HDR pixels.
+    // The SDR root, regular shader bundle, descriptor flags and key formats are unchanged.
+    // Freeze this new build function as well as the original non-HDR checks above.
     pin(
-        "root signature and blob inputs",
+        "HDR edition root signature and blob inputs",
         [
             section(HOST, "const RECTANGLES:", "pub(crate) struct Stage"),
             section(HOST, "pub(crate) fn table_srv_range_flags(", "\n}"),
             section(HOST, "fn build(", "let make = |desc:"),
             section(HOST, "fn code_bytes", "\n#[cfg(test)]"),
         ],
-        "166e4234f6dee1ad79e7d08bcb762b7b6fb540ba45a82ca0430f1d6720b3ec29",
+        "7465a6f1ec7ac35aad08ea8c9596ca67001f94ae7ee9a4b3f1ae5730fd88108f",
     );
     // Include the conversion both to and from sampler words, as well as
     // the ordered table and the places appended to the serialized root.
@@ -212,15 +231,21 @@ fn replacement_inputs() {
                 fs::read_to_string(path).unwrap(),
             ]
         });
+    // Source changes and compiler changes are reviewed independently.
+    pin(
+        "replacement sources",
+        sources,
+        "dbbea07622cae6ce366e118fe17565a69125ef779ad09a71297b4d04cbf9f530",
+    );
     let build = include_str!("../../../apps/larp/build.rs");
     pin(
-        "replacement sources and compiler options",
-        sources.chain([
-            section(build, "const STAGES:", "fn modified(").to_owned(),
-            section(build, "fn compile(", "fn stage_replacements(").to_owned(),
-            section(build, "fn replacements()", "compile_pending(jobs,").to_owned(),
-        ]),
-        "2bdc31ad610f1b1252d46d5e030d7621a26129037e6a9c9a7736866b106a529d",
+        "replacement compiler settings and build logic",
+        [
+            section(build, "const STAGES:", "fn modified("),
+            section(build, "fn compile(", "fn stage_replacements("),
+            section(build, "fn replacements()", "compile_pending(jobs,"),
+        ],
+        "5c17a95863adf11c389215bb47415e7b491f364fa99f64797fbd2ed19d180a6c",
     );
 }
 
@@ -275,14 +300,56 @@ fn shipped_replacements() {
         "missing {}: build larp first or set VODKA_SHADER_REPLACE_DIR to a staged shader-replace folder",
         dir.display()
     );
-    let expected: BTreeMap<_, _> = SHA256SUMS
+    let mut expected: BTreeMap<_, _> = SHA256SUMS
         .lines()
         .map(|line| {
             let (digest, name) = line.split_once("  ").unwrap();
             (name, digest)
         })
         .collect();
+    // Keep the public baseline intact. Only these seven DXIL payloads may
+    // differ in the High shadow build. All interfaces and views stay pinned.
     assert_eq!(expected.len(), 183);
+    for (name, published, local) in [
+        (
+            "002e93a6cc2aa355.compute.dxil",
+            "29a9b3b7e9771f6f13161212b82cc83ec6afad7132f9e17a9f675b0e4d6799e3",
+            "f14e6c00ce78687393242bf034e377e0bf4872e3aaa8add684fc1c463cab8a76",
+        ),
+        (
+            "07c93bfb77fecebb.compute.dxil",
+            "7cc196a3f7decc337f35036853e84d75bc9d219c416569f6efc86e17f7ddb150",
+            "381b1393304195248a95c7d1fb0bc9dc84950f91aac8d61c26451c6bbec779eb",
+        ),
+        (
+            "0e64f14fae060d04.compute.dxil",
+            "a036d1497769df4aa1af18259cc45afaea24ea9f6331abd96c7150272bc164e7",
+            "6a322ca09dd74c544eb5d21086ae5f2ee51ec9f5c2d0d70a48551e84e0aa7d96",
+        ),
+        (
+            "96ccb14ef981fd85.compute.dxil",
+            "d7c036663398cc2d890d7d87cb618006ae2762d3f50148b7dd0c4cc923721ba0",
+            "6199f61f92de95d4518d5122c5eff73a0438a0633cfad11e74de4befcce04894",
+        ),
+        (
+            "b1eb5db361c10621.compute.dxil",
+            "6ef6a2abfaaa9de4b3ab5044cc8d1fdc6829ebaee6ecfd4d8349aedd02a19bce",
+            "14b80d5ad95ce2da1532a367bd389d41508b071563da006df60d482d842b5663",
+        ),
+        (
+            "dbdbf36298727135.compute.dxil",
+            "0d7b22c15933e3129e7c94c99827ac9f7b6239e4e39bbfa8a007d493a5178862",
+            "e1a21b5ff2731d4765acaa46c7abbd2f7e65a0cad4593ecc8e38831933dcd2b8",
+        ),
+        (
+            "ffd9788ba9fec033.compute.dxil",
+            "709660f7e5ae36dd14028c3a200ecf4ff57af608eb63eebdfa9775f5e19b1fe3",
+            "464568bda8611b669f88a76eac1789a41a074fab243c9d0b5f2f17378906997a",
+        ),
+    ] {
+        assert_eq!(expected.insert(name, local), Some(published), "{name}");
+    }
+
     let mut names = Vec::new();
     for path in files(&dir) {
         let name = path

@@ -444,7 +444,7 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     larp_hle::settings::prepare_screen_effects(&settings_path(&cfg, &paths));
     let cache_dir = cfg.cache_subdir("shaders")?;
     d3d12x::use_shader_cache(cache_dir.clone());
-    d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
+    d3d12x::shader_replace::open_for_preparation().map_err(anyhow::Error::msg)?;
     let crash_log = cache_dir.join("prep-crashes.log");
     if pipelines {
         larp_loader::log_crashes_to(crash_log.clone());
@@ -623,7 +623,15 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
         journal.finish()?;
     }
     canaries?;
-    cache_result
+    cache_result?;
+    // Full container validation alone cannot warm real combinations of shader stages.
+    // The same cache can hold a separate manifest for each HDR/SDR selection.
+    if mode == PrepareMode::Full && std::env::var("LARP_PRELOAD_HISTORY").as_deref() == Ok("1") {
+        println!("history      warming recorded title pipelines");
+        larp_gpu::pipeline::prepare_history().map_err(anyhow::Error::msg)?;
+        check_cache_writes(larp_gpu::shader_cache::store_failures().saturating_sub(failures_before))?;
+    }
+    Ok(())
 }
 
 fn drain_canaries(finish: impl FnOnce() -> Result<usize, String>) -> Result<()> {

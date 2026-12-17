@@ -163,6 +163,12 @@ pub(crate) extern "system" fn set_interval(
     S_OK
 }
 
+/// Input pacing must not wait for a clock reset or for the submission thread.
+pub(crate) fn try_interval_us() -> Option<u64> {
+    let clock = CLOCK.try_lock().ok()?;
+    clock.timer.as_ref()?.interval.as_micros().try_into().ok()
+}
+
 #[cfg(feature = "replay")]
 fn unpaced() -> bool {
     static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

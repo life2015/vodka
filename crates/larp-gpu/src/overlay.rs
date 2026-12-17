@@ -772,6 +772,7 @@ fn half(v: f32) -> u16 {
 pub(crate) unsafe fn encode_with_white(picture: &Picture, texel: Texel, to: *mut u8, pitch: usize, pq_white: Option<u32>) {
     let pq = pq_white.map(f32::from_bits);
     let mut pq_cache: std::collections::HashMap<[u8; 3], u32> = std::collections::HashMap::new();
+    let mut palette = [None; 256];
     let linear = |v: u8| {
         let c = f32::from(v) / 255.0;
         if c <= 0.04045 {
@@ -784,6 +785,27 @@ pub(crate) unsafe fn encode_with_white(picture: &Picture, texel: Texel, to: *mut
         let row = &picture.pixels[y * picture.width as usize..(y + 1) * picture.width as usize];
         // SAFETY: inside the caller's rows.
         let out = unsafe { to.add(y * pitch) };
+        if let Some(white) = pq {
+            // Track the last colour without scanning ahead. Keep one slot per red
+            // value for alternating colours, and check the full key on collisions.
+
+            let mut last = None;
+            for (x, &rgb) in row.iter().enumerate() {
+                let word = match last {
+                    Some((prev, word)) if prev == rgb => word,
+                    _ => {
+                        let word = cached_word(&mut palette, rgb, || {
+                            *pq_cache.entry(rgb).or_insert_with(|| crate::hdr::pq_word(rgb, white))
+                        });
+                        last = Some((rgb, word));
+                        word
+                    }
+                };
+                // SAFETY: x is within the row, including for unaligned pitches.
+                unsafe { out.add(4 * x).cast::<u32>().write_unaligned(word) };
+            }
+            continue;
+        }
         for (x, &[r, g, b]) in row.iter().enumerate() {
             // SAFETY: as above; `x` is below the width.
             unsafe {
@@ -798,12 +820,7 @@ pub(crate) unsafe fn encode_with_white(picture: &Picture, texel: Texel, to: *mut
                         .write_unaligned([b, g, r, 255]),
                     Texel::Rgb10a2 => {
                         let ten = |v: u8| u32::from(v) * 1023 / 255;
-                        let v = match pq {
-                            Some(white) => *pq_cache
-                                .entry([r, g, b])
-                                .or_insert_with(|| crate::hdr::pq_word([r, g, b], white)),
-                            None => ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30,
-                        };
+                        let v = ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30;
                         out.add(4 * x).cast::<u32>().write_unaligned(v);
                     }
                     Texel::Rgba16f => {
@@ -816,6 +833,29 @@ pub(crate) unsafe fn encode_with_white(picture: &Picture, texel: Texel, to: *mut
     }
 }
 
+fn cached_word(palette: &mut [Option<([u8; 3], u32)>; 256], rgb: [u8; 3], lookup: impl FnOnce() -> u32) -> u32 {
+    let slot = &mut palette[rgb[0] as usize];
+    if let Some((key, word)) = *slot {
+        if key == rgb {
+            return word;
+        }
+    }
+    let word = lookup();
+    *slot = Some((rgb, word));
+    word
+}
+
+#[test]
+fn hdr_palette_checks_all_channels_on_collisions() {
+    let mut palette = [None; 256];
+    let a = [5, 6, 7];
+    let b = [5, 6, 8];
+    assert_eq!(cached_word(&mut palette, a, || 1), 1);
+    assert_eq!(cached_word(&mut palette, a, || panic!()), 1);
+    assert_eq!(cached_word(&mut palette, b, || 2), 2);
+    assert_eq!(cached_word(&mut palette, a, || 1), 1);
+}
+
 /// Snapshot the new panel under the same lock as its generation. Fitting,
 /// rasterizing and uploading all happen after releasing the lock.
 fn changed_panel(place: Place, drawn: u64) -> Option<(u64, Panel)> {
@@ -824,13 +864,14 @@ fn changed_panel(place: Place, drawn: u64) -> Option<(u64, Panel)> {
     (*number != drawn).then(|| (*number, panel.clone()))
 }
 
-pub(crate) use copy::record;
+pub(crate) use copy::{Batch, record, snapshot};
 use copy::{Output as CornerOutput, Prepared, prepare_corner};
 
 /// The copy of the drawn panel into the back buffer (D3D12).
 mod copy {
     use std::sync::Mutex;
 
+    use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
 
@@ -1085,13 +1126,37 @@ mod copy {
         width: u32,
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
-        let texel = texel(format)?;
+        snapshot(host, format, width, height).record(list, back)
+    }
+
+    /// A single upload snapshot for the opacity mask and the later Present.
+    /// A panel can be hidden or replaced between those two command lists.
+    #[derive(Default)]
+    pub(crate) struct Batch(Vec<(RECT, Prepared)>);
+
+    impl Batch {
+        pub(crate) fn opaque_rects(&self) -> impl Iterator<Item = RECT> + '_ {
+            self.0.iter().map(|(rect, _)| *rect)
+        }
+
+        pub(crate) fn record(self, list: &ID3D12GraphicsCommandList, back: &ID3D12Resource) -> Option<Vec<ID3D12Resource>> {
+            if self.0.is_empty() {
+                return None;
+            }
+            Some(self.0.into_iter().map(|(rect, panel)| {
+                record_prepared(list, back, rect, panel)
+            }).collect())
+        }
+    }
+
+    pub(crate) fn snapshot(host: &crate::host::Host, format: DXGI_FORMAT, width: u32, height: u32) -> Batch {
+        let Some(texel) = texel(format) else { return Batch::default() };
         let shown = |place: Place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire);
         // The settings menu has the advisor's `Limiter:` row itself: no
         // alert or bar over the game while it shows.
         let menu = shown(Place::Middle);
         let mut room = Room { reserve_alert: !menu && shown(Place::Alert), ..Room::default() };
-        let mut buffers = Vec::new();
+        let mut panels = Vec::new();
         // All visible panels share one snapshot, even during a live adjustment.
         let hdr_white = crate::hdr::hdr_active().then(crate::hdr::paper_white);
         // In `PLACES`' order: the advisor's panel after those it avoids.
@@ -1105,33 +1170,31 @@ mod copy {
                 continue;
             }
             let output = Output::new(place, width, height, format, hdr_white);
-            let Some((buffer, [x, y, w, h])) = record_one(host, list, back, output, texel, place, room) else {
+            let Some(panel) = snapshot_one(host, output, texel, place, room) else { continue };
+            let f = panel.footprint.Footprint;
+            let Some(rect) = panel_rect(width, height, place, room, f.Width, f.Height, panel.inset) else {
                 continue;
             };
+            let (right, bottom) = (rect.right as u32, rect.bottom as u32);
             match place {
-                Place::Corner => (room.corner_right, room.corner_bottom) = (x + w, y + h),
-                Place::Top => room.top_bottom = y + h,
+                Place::Corner => (room.corner_right, room.corner_bottom) = (right, bottom),
+                Place::Top => room.top_bottom = bottom,
                 Place::Middle | Place::Alert => {}
             }
-            buffers.push(buffer);
+            panels.push((rect, panel));
         }
-        (!buffers.is_empty()).then_some(buffers)
+        Batch(panels)
     }
 
-    /// [`record`] for the panel at `place`.
-    fn record_one(
+    fn snapshot_one(
         host: &crate::host::Host,
-        list: &ID3D12GraphicsCommandList,
-        back: &ID3D12Resource,
         output: Output,
         texel: Texel,
         place: Place,
         room: Room,
-    ) -> Option<(ID3D12Resource, [u32; 4])> {
-        let Output { width, height, .. } = output;
+    ) -> Option<Prepared> {
         if place == Place::Corner && perf::off_present() {
-            let ready = perf::drawn(output)?;
-            return record_prepared(list, back, width, height, place, room, &ready);
+            return perf::drawn(output);
         }
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         let d = fit_panel(&mut drawn, place, output, room, |number| changed_panel(place, number))?;
@@ -1144,7 +1207,7 @@ mod copy {
             let inset = if place == Place::Middle { 0 } else { look.px(CORNER_INSET) };
             d.panel = Some(prepare(host, &picture, output, texel, inset)?);
         }
-        record_prepared(list, back, width, height, place, room, d.panel.as_ref()?)
+        d.panel.clone()
     }
 
     /// Cache the generation even when it cannot fit. Changing output or
@@ -1186,29 +1249,28 @@ mod copy {
         Some(d)
     }
 
-    /// Records the copy of `panel` at `place`; the buffer copied from, and
-    /// where it went: x, y, width and height.
-    fn record_prepared(
-        list: &ID3D12GraphicsCommandList,
-        back: &ID3D12Resource,
-        width: u32,
-        height: u32,
-        place: Place,
-        room: Room,
-        panel: &Prepared,
-    ) -> Option<(ID3D12Resource, [u32; 4])> {
-        let Prepared { buffer, footprint, inset } = panel;
-        let inset = *inset;
-        let f = footprint.Footprint;
-        if f.Width + inset > width || f.Height + inset > height {
+    fn panel_rect(width: u32, height: u32, place: Place, room: Room, w: u32, h: u32, inset: u32) -> Option<RECT> {
+        if width > i32::MAX as u32 || height > i32::MAX as u32 || w == 0 || h == 0
+            || w.checked_add(inset)? > width || h.checked_add(inset)? > height {
             return None;
         }
         let (x, y) = match place {
-            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
-            Place::Corner => (inset, corner_y(width, height, f.Width, f.Height, inset, room.reserve_alert)),
-            Place::Top => ((width - f.Width) / 2, inset),
-            Place::Alert => alert_at(width, height, room, f.Width, f.Height, inset).map(|(_, x, y)| (x, y))?,
+            Place::Middle => ((width - w) / 2, (height - h) / 2),
+            Place::Corner => (inset, corner_y(width, height, w, h, inset, room.reserve_alert)),
+            Place::Alert => alert_at(width, height, room, w, h, inset).map(|(_, x, y)| (x, y))?,
+            Place::Top => ((width - w) / 2, inset),
         };
+        Some(RECT { left: x as i32, top: y as i32, right: (x + w) as i32, bottom: (y + h) as i32 })
+    }
+
+    fn record_prepared(
+        list: &ID3D12GraphicsCommandList,
+        back: &ID3D12Resource,
+        rect: RECT,
+        panel: Prepared,
+    ) -> ID3D12Resource {
+        let Prepared { buffer, footprint, .. } = &panel;
+        let (x, y) = (rect.left as u32, rect.top as u32);
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(buffer) },
@@ -1225,7 +1287,25 @@ mod copy {
         // holds the footprint at (x, y); the caller keeps the buffer until
         // the list has run.
         unsafe { list.CopyTextureRegion(&to, x, y, 0, &from, None) };
-        Some((buffer.clone(), [x, y, f.Width, f.Height]))
+        panel.buffer
+    }
+
+    #[test]
+    fn hud_mask_tracks_real_opaque_panel_copies_and_bounds() {
+        let r = |place| panel_rect(3840, 2160, place, Room::default(), 400, 120, 16).unwrap();
+        assert_eq!(r(Place::Middle), RECT { left: 1720, top: 1020, right: 2120, bottom: 1140 });
+        assert_eq!(r(Place::Corner), RECT { left: 16, top: 16, right: 416, bottom: 136 });
+        assert_eq!(r(Place::Top), RECT { left: 1720, top: 16, right: 2120, bottom: 136 });
+        assert!(panel_rect(3840, 2160, Place::Corner, Room::default(), 3840, 1, 16).is_none());
+        assert!(panel_rect(3840, 2160, Place::Top, Room::default(), u32::MAX, 1, 1).is_none());
+        assert!(panel_rect(3840, 2160, Place::Middle, Room::default(), 0, 1, 0).is_none());
+        let room = Room { corner_right: 1740, corner_bottom: 136, top_bottom: 160, reserve_alert: true };
+        let (spot, x, y) = alert_at(3840, 2160, room, 400, 120, 16).unwrap();
+        let rect = panel_rect(3840, 2160, Place::Alert, room, 400, 120, 16).unwrap();
+        assert_eq!((rect.left as u32, rect.top as u32), (x, y), "{spot:?}");
+        assert_eq!((rect.right - rect.left, rect.bottom - rect.top), (400, 120));
+        let rect = panel_rect(3840, 2160, Place::Corner, room, 400, 120, 16).unwrap();
+        assert_eq!(rect.top as u32, corner_y(3840, 2160, 400, 120, 16, true));
     }
 
     #[cfg(test)]

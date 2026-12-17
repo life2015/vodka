@@ -281,7 +281,11 @@ pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, ro
 fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
     let Some(folder) = folder() else { return };
     let step = if full_res() { 1 } else { 2 };
-    let rows = match png_rows(width, height, pitch, rows, step, 4, |p| rgb8(p, bgra)) {
+    write_capture(folder, name, png_rows(width, height, pitch, rows, step, 4, |p| rgb8(p, bgra)));
+}
+
+fn write_capture(folder: &std::path::Path, name: &str, rows: Result<PngRows>) {
+    let rows = match rows {
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!(error = %e, "capture: picture not saved");
@@ -536,13 +540,24 @@ fn with_read_back<T>(
     }
 }
 
-/// Saves a frame read back by [`read_back`] (8-bit color only).
+/// Save a frame read back from the scene or the swap chain.
 pub(crate) fn save_read_back(
     frame: u64,
     buffer: &ID3D12Resource,
     footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 ) {
     let f = footprint.Footprint;
+    if f.Format == DXGI_FORMAT_R10G10B10A2_UNORM {
+        // Use the same PQ conversion as Photo Mode for opt-in HDR captures.
+        let Some(folder) = folder() else { return };
+        let step = if full_res() { 1 } else { 2 };
+        let pq = crate::hdr::hdr_active().then(|| photo::pq_table(crate::hdr::paper_white()));
+        let pixels = with_read_back(buffer, footprint, 4, |width, height, pitch, rows| {
+            png_rows(width, height, pitch, rows, step, 4, |p| photo::photo_pixel(f.Format, p, pq.as_ref()))
+        });
+        write_capture(folder, &format!("frame-{frame}"), pixels);
+        return;
+    }
     let bgra = match f.Format {
         DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => false,
         DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => true,

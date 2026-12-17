@@ -209,8 +209,10 @@ pub fn display_info() -> Option<[f32; 3]> {
             .or_else(|_| std::env::var("DARNER_HDR_MAX_NITS"))
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|n| n.is_finite())
             .map(|n| n.clamp(200.0, 10_000.0));
-        let min = if d.MinLuminance > 0.0 && d.MinLuminance.is_finite() {
+        // Zero is a meaningful calibrated OLED black, not a missing field.
+        let min = if d.MinLuminance >= 0.0 && d.MinLuminance.is_finite() {
             d.MinLuminance
         } else {
             0.001
@@ -229,7 +231,7 @@ pub fn display_info() -> Option<[f32; 3]> {
             max = m;
             max_full = max_full.min(m);
         }
-        Some([min, max, max_full])
+        Some([min, max, max_full.min(max)])
     })
 }
 
@@ -286,6 +288,16 @@ mod tests {
         }
         assert_eq!(pq_encode(f64::NAN), pq_encode(0.0));
         assert_eq!(pq_encode(20000.0), pq_encode(10000.0));
+    }
+
+    #[test]
+    fn oled_reference_black_and_hdr10_metadata() {
+        let hdr = metadata([0.0, 750.0, 140.0]);
+        assert_eq!(hdr.MinMasteringLuminance, 0);
+        assert_eq!(hdr.MaxMasteringLuminance, 750);
+        assert_eq!(hdr.MaxContentLightLevel, 750);
+        assert_eq!(hdr.MaxFrameAverageLightLevel, 140);
+        assert_eq!(pq_word([0; 3], 150.0) & 0x3fff_ffff, 0);
     }
 
     #[test]

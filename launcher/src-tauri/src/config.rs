@@ -76,6 +76,62 @@ mod ds_input {
     }
 }
 
+/// Original uses the runtime gain. The launcher boosts the small speaker by default.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PadLevel {
+    Gentle,
+    #[default]
+    Original,
+    Boost,
+    Strong,
+    Max,
+}
+
+impl PadLevel {
+    pub(crate) fn grip_db(self) -> i8 {
+        match self {
+            Self::Gentle => 6,
+            Self::Original => 8,
+            Self::Boost => 14,
+            Self::Strong => 16,
+            Self::Max => 20,
+        }
+    }
+
+    pub(crate) fn speaker_db(self) -> i8 {
+        match self {
+            Self::Gentle => -6,
+            Self::Original => 0,
+            Self::Boost => 3,
+            Self::Strong => 5,
+            Self::Max => 9,
+        }
+    }
+}
+
+/// The bundled LeonidaSub reads this preference once per game session.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PoliceCaptions {
+    All,
+    #[default]
+    WantedOnly,
+    WantedOrSpeaker,
+    Off,
+}
+
+impl PoliceCaptions {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::WantedOnly => "wanted_only",
+            Self::WantedOrSpeaker => "wanted_or_speaker",
+            Self::Off => "off",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LaunchOptions {
@@ -99,6 +155,7 @@ pub struct LaunchOptions {
     pub hide_pipeline_banner: bool,
     pub auto_minimize: bool,
     pub game_language: String,
+    pub police_captions: PoliceCaptions,
     pub ultrawide: bool,
     pub disable_native_mods: bool,
     pub allow_tearing: bool,
@@ -114,6 +171,8 @@ pub struct LaunchOptions {
     pub ds_trigger_strength: String,
     pub ds_lightbar: String,
     pub ds_haptics: bool,
+    pub ds_haptic_level: PadLevel,
+    pub ds_speaker_level: PadLevel,
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
@@ -176,6 +235,7 @@ impl Default for LaunchOptions {
             hide_pipeline_banner: false,
             auto_minimize: true,
             game_language: "auto".into(),
+            police_captions: PoliceCaptions::default(),
             ultrawide: false,
             disable_native_mods: false,
             allow_tearing: true,
@@ -189,6 +249,8 @@ impl Default for LaunchOptions {
             ds_trigger_strength: "strong".into(),
             ds_lightbar: "dynamic".into(),
             ds_haptics: true,
+            ds_haptic_level: PadLevel::Original,
+            ds_speaker_level: PadLevel::Strong,
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
@@ -611,6 +673,18 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_feedback_levels_get_defaults_and_saved_choices_survive() {
+        let old: LaunchOptions = serde_json::from_str(r#"{"dsHaptics":true}"#).unwrap();
+        assert_eq!(old.ds_haptic_level, PadLevel::Original);
+        assert_eq!(old.ds_speaker_level, PadLevel::Strong);
+        let saved: LaunchOptions = serde_json::from_str(
+            r#"{"dsHapticLevel":"max","dsSpeakerLevel":"original"}"#,
+        ).unwrap();
+        assert_eq!(saved.ds_haptic_level, PadLevel::Max);
+        assert_eq!(saved.ds_speaker_level, PadLevel::Original);
+    }
 
     #[test]
     fn runner_check_uses_both_selected_and_resolved_names() {

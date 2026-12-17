@@ -1641,6 +1641,24 @@ html[dir="rtl"] .console-empty {
   flex-direction: column;
 }
 
+.hdr-fine {
+  margin: 4px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.hdr-fine > summary {
+  cursor: pointer;
+  padding: 12px 16px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.hdr-fine > summary::marker { color: var(--accent); }
+.hdr-fine > summary:hover { color: var(--accent); }
+.hdr-fine[open] { padding: 0 16px 8px; }
+.hdr-fine[open] > summary { padding-inline: 0; }
+
 .adv-section-title {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -1689,6 +1707,28 @@ html[dir="rtl"] .console-empty {
 .callout-text strong {
   color: var(--fg);
   font-weight: 600;
+}
+
+.pad-audio-panel .callout-text {
+  flex: 1 1 310px;
+  overflow-wrap: anywhere;
+}
+
+.play-stack .pad-audio-panel {
+  border-inline-start-color: var(--warn);
+}
+
+.pad-audio-row + .pad-audio-row {
+  margin-top: 8px;
+}
+
+.pad-audio-details {
+  margin-inline-start: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pad-audio-ready {
+  color: var(--ok);
 }
 
 .callout-actions {

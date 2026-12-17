@@ -208,7 +208,7 @@ fn check_pipeline(
         HwStage::Vs => h.pipeline(shader, stub_ps).map(drop),
         HwStage::Cs => h.compute_pipeline(shader).map(drop),
         HwStage::Ms => h.mesh_pipeline(shader, stub_ps).map(drop),
-        _ => h.pipeline(stubs.vertex(shader)?.as_ref(), shader).map(drop),
+        _ => larp_gpu::pipeline::check_offline_pixel(h, hash, stubs.vertex(shader)?.as_ref(), shader),
     })
 }
 

@@ -82,6 +82,8 @@ pub enum Target {
     /// Nits the title's interface planes and the layer's overlays are
     /// shown at on an HDR10 output (`larp_gpu::hdr::ask_paper_white`).
     HdrPaperWhite,
+    /// Live shader tuning. The field is a RenoDXConfig DWORD, never a title address.
+    HdrTonemap { field: u8 },
     /// Composite draw distance scale (`lod_scale`, `grass_lod`, and inverse
     /// `small_cull_threshold` for `< 100%`) applied dynamically to un-overridden fields.
     DrawScale,
@@ -138,6 +140,9 @@ impl Target {
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
             Target::PerfAlerts => Some("auto"),
+            Target::HdrTonemap { field: 0 } => Some("off"),
+            Target::HdrTonemap { field: 2 } => Some("203"),
+            Target::HdrTonemap { .. } => Some("1.0"),
             Target::StickCurve(_) => Some("linear"),
             Target::DrawScale
             | Target::CrowdDensity
@@ -171,6 +176,7 @@ impl Target {
             | Target::DisplayMode
             | Target::Hdr
             | Target::HdrPaperWhite
+            | Target::HdrTonemap { .. }
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
@@ -426,9 +432,14 @@ const DENSITY_SCALE: &[Choice] = &[
     c("125%", 1.25),
     c("150%", 1.50),
 ];
+const HDR_CURVES: &[Choice] = &[
+    c("off", -1.0), c("game", 0.0), c("renodrt", 1.0), c("aces", 2.0),
+    c("dice", 3.0), c("reinhard", 4.0), c("renodx", 5.0), c("psychov-22", 6.0),
+];
+const HDR_GAINS: &[Choice] = numbers![0.50, 0.60, 0.70, 0.80, 0.85, 0.90, 0.95, 1.0, 1.05, 1.10, 1.15, 1.20, 1.30, 1.40, 1.50, 1.75, 2.0];
 /// Nits for the title's HDR peak brightness.
 const HDR_PEAKS: &[Choice] = numbers![
-    400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900, 2000,
+    400, 500, 600, 700, 750, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900, 2000,
     2500, 3000, 4000,
 ];
 /// The title's 0 to 100 HDR sliders, in steps of 5.
@@ -571,6 +582,86 @@ pub const SETTINGS: &[Setting] = &[
         choices: HDR_PAPER_WHITES,
         when: When::Now,
         env: Some("LARP_HDR_PAPER_WHITE"),
+    },
+    Setting {
+        key: "hdr_tonemap",
+        page: Page::Picture,
+        label: "HDR tone mapper",
+        about: "Map scene lighting before the HUD. RenoDX and PsychoV-22 preserve the game's grade. Off restores game HDR.",
+        target: Target::HdrTonemap { field: 0 },
+        choices: HDR_CURVES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_game_nits",
+        page: Page::Picture,
+        label: "HDR scene white",
+        about: "Diffuse white in nits, separate from HUD brightness. Start at 203. Lower it for a darker room.",
+        target: Target::HdrTonemap { field: 2 },
+        choices: numbers![80, 100, 120, 150, 160, 180, 200, 203, 220, 250, 300, 350, 400],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_exposure",
+        page: Page::Picture,
+        label: "HDR exposure",
+        about: "Adjust the overall scene exposure before mapping. 1.0 is neutral.",
+        target: Target::HdrTonemap { field: 4 },
+        choices: HDR_GAINS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_shadows",
+        page: Page::Picture,
+        label: "HDR shadows",
+        about: "Adjust dark detail in the scene. Check indoor areas and shadow detail. 1.0 is neutral.",
+        target: Target::HdrTonemap { field: 6 },
+        choices: HDR_GAINS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_highlights",
+        page: Page::Picture,
+        label: "HDR highlights",
+        about: "Adjust highlights below the peak. Check reflections, clouds and lights. 1.0 is neutral.",
+        target: Target::HdrTonemap { field: 5 },
+        choices: HDR_GAINS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_contrast",
+        page: Page::Picture,
+        label: "HDR contrast",
+        about: "Contrast around the scene midtones. 1.0 keeps the original setting.",
+        target: Target::HdrTonemap { field: 7 },
+        choices: HDR_GAINS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_saturation",
+        page: Page::Picture,
+        label: "HDR saturation",
+        about: "Scene colour saturation. 1.0 keeps the original colour.",
+        target: Target::HdrTonemap { field: 8 },
+        choices: HDR_GAINS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hdr_dither",
+        page: Page::Picture,
+        label: "HDR10 dithering",
+        about: "Dither the 10-bit output only when game dithering is absent. Set 0 to turn it off.",
+        target: Target::HdrTonemap { field: 24 },
+        choices: numbers![0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "frame_rate",
@@ -1247,6 +1338,28 @@ mod tests {
         // Next to the performance overlay's own option.
         let at = |key| SETTINGS.iter().position(|s| s.key == key).unwrap();
         assert_eq!(at("perf_alerts"), at("panel_scale") + 1);
+    }
+
+    #[test]
+    fn native_hdr_control_ranges_and_defaults() {
+        let mut fields = Vec::new();
+        for s in SETTINGS {
+            if let Target::HdrTonemap { field } = s.target {
+                assert_eq!(s.page, Page::Picture);
+                assert_eq!(s.when, When::Now);
+                assert!(!s.target.in_block() && !s.at_launch());
+                assert!(s.label.len() < 32 && lines(s.about, 74) <= 2);
+                assert!(s.choices.iter().any(|c| Some(c.text) == s.target.layer_default()));
+                assert!(!fields.contains(&field));
+                fields.push(field);
+            }
+        }
+        assert_eq!(fields, [0, 2, 4, 6, 5, 7, 8, 24]);
+        for key in ["hdr_peak_brightness", "hdr_tonemap"] {
+            let d = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            let expected: &[&str] = if key == "hdr_tonemap" { &["renodx", "psychov-22", "off"] } else { &["750", "800"] };
+            assert!(expected.iter().all(|t| d.choices.iter().any(|c| c.text == *t)));
+        }
     }
 
     #[test]

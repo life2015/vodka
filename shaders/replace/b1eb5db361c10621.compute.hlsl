@@ -119,6 +119,114 @@ struct SPIRV_Cross_Input
     uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
+groupshared uint2 maskCells[9];
+groupshared float cellRadii[9];
+groupshared float2 maskSamples[24 * 24];   // linear visibility, reciprocal depth
+groupshared float filteredRows[24 * 8];
+
+float planeStep(float origin, float before, float after)
+{
+    float a = origin - before;
+    float b = after - origin;
+    float best = abs(a) < abs(b) ? a : b;
+    return abs(best) < 0.025f*origin ? best : 0;
+}
+
+// A triangular kernel applied in two passes. Inverse depth is affine on a flat
+// surface in screen space. Comparing against that plane also admits sloping roads.
+float maskPass(int center, int pitch, float radius, bool vertical)
+{
+    float2 self = maskSamples[center];
+    if(self.y <= 0.0f) return self.x;
+    float gradient = planeStep(self.y, maskSamples[center-pitch].y, maskSamples[center+pitch].y);
+    float threshold = max(self.y*0.003500f, 1e-10f);
+    float scale = rcp(threshold);
+    float accum = 0, weights = 0;
+    [unroll] for(int offset=-8;offset<=8;offset++){
+        int pos = center + pitch * offset;
+        float2 v = maskSamples[pos];
+        float error = abs(v.y - mad(gradient,float(offset),self.y));
+        float w = max(0.0f, radius - abs(float(offset))) * saturate(1.0f-error*scale);
+        float value = v.x;
+        if(vertical) value = filteredRows[(pos/24)*8 + (pos%24)-8];
+        accum = mad(w,value,accum);
+        weights += w;
+    }
+    return weights>0 ? saturate(accum/weights) : self.x;
+}
+
+// Interpolate widths to avoid reintroducing a discontinuity at an 8-pixel boundary.
+float radiusAt(uint lane)
+{
+    float2 p=(float2(lane&7u,lane>>3u)+4.5f)*0.125f;
+    uint2 i=uint2(p);
+    float2 f=frac(p);
+    uint j=i.y*3u+i.x;
+    float lo=lerp(cellRadii[j],cellRadii[j+1u],f.x);
+    float hi=lerp(cellRadii[j+3u],cellRadii[j+4u],f.x);
+    return clamp(lerp(lo,hi,f.y),1.8f,9.0f);
+}
+
+float filterVisibility(uint lane, int2 cell, int2 screenBase, uint columns, uint inputMap,
+    uint otherMap, uint flags, uint inputAtlas, uint radii, uint depth, float pivot, float original)
+{
+    if(lane<9u) {
+        uint cellWidth,cellHeight;
+        heap_Texture2D_float4(min(inputMap,999999u)).GetDimensions(cellWidth,cellHeight);
+        int2 tile=cell+int2(lane%3u,lane/3u)-1;
+        uint entry=asuint(heap_Texture2D_float4(min(inputMap,999999u)).Load(int3(tile,0)).x);
+        uint tag=asuint(heap_Texture2D_float4(min(flags,999999u)).Load(int3(tile,0)).x);
+        uint other=asuint(heap_Texture2D_float4(min(otherMap,999999u)).Load(int3(tile,0)).x);
+        if(entry!=0xffffffffu && (tag&4u)!=0u && other<256u)entry=other;
+        if (any(uint2(tile)>=uint2(cellWidth,cellHeight))) entry=0xffffffffu;
+        uint2 addr=uint2(0xffffffffu,entry);
+        if(entry>=256u && entry!=0xffffffffu) {
+            uint slot=entry-256u;
+            addr=uint2(slot%columns,slot/columns)*8u;
+        }
+        maskCells[lane]=addr;
+        uint spread=asuint(heap_Texture2D_float4(min(radii,999999u)).Load(int3(tile,0)).x);
+        cellRadii[lane]=entry==0xffffffffu ? 0.0f : clamp(1.0f+0.75f*float(min(spread,64u)),1.8f,9.0f);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint2 within=uint2(lane&7u,lane>>3u);
+    float radius=min(8.0f,max(3.5f,radiusAt(lane)));
+    uint atlasW,atlasH,screenW,screenH;
+    heap_Texture2D_float4(min(inputAtlas,999999u)).GetDimensions(atlasW,atlasH);
+    heap_Texture2D_float4(min(depth,999999u)).GetDimensions(screenW,screenH);
+    [unroll] for(uint n=0;n<9u;n++){
+        uint2 local=uint2(n%3u,n/3u)*8u+within;
+        int2 px=screenBase+int2(local)-8;
+        uint2 addr=maskCells[n];
+        bool valid=addr.y!=0xffffffffu && all(uint2(px)<uint2(screenW,screenH));
+        float visibility;
+        if(addr.x==0xffffffffu) visibility=float(min(addr.y,255u))*(1.0f/255.0f);
+        else {
+            uint2 uv=addr+within;
+            valid=valid && all(uv<uint2(atlasW,atlasH));
+            uint code=asuint(heap_Texture2D_float4(min(inputAtlas,999999u)).Load(int3(uv,0)).x);
+            float value=float((code>>2u)&63u)*(1.0f/63.0f);
+            visibility=value*value;
+        }
+        float z=heap_Texture2D_float4(min(depth,999999u)).Load(int3(px,0)).x;
+        float invZ=abs(pivot-z);
+        maskSamples[local.y*24u+local.x]=float2(saturate(visibility),valid&&isfinite(invZ)?invZ:-1.0f);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for(uint k=0u;k<3u;k++){
+        int start=int(8u+within.x+24u*(within.y+8u*k));
+        filteredRows[lane+64u*k]=maskPass(start,1,radius,false);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    int center=int(200u+within.x+24u*within.y);
+    float outMask=maskPass(center,24,radius,true);
+    // Tame the very dim tail of the filtered mask before sqrt encoding.
+    outMask*=smoothstep(0.0f,0.055f,outMask);
+    return maskSamples[center].y>0.0f && isfinite(outMask) ? outMask : original;
+}
+
+
+
 groupshared uint xch[64];
 
 void comp_main()
@@ -1552,7 +1660,16 @@ void comp_main()
         _5309 = xch[_5305];
     }
     float _5347 = asfloat(_5309) + asfloat(_5303);
+    // Keep the nine-tap wide branch in range even if spatial taps are unavailable.
+    if ((_175 & 1u) == 0u && _4913) _5347 = saturate(_5347 * (1.0f/9.0f));
     uint _5349 = _4913 ? asuint(_5347) : _4852;
+    if ((_175 & 1u)==0u && _162>0u && _201>=256u && _201!=0xffffffffu && _544>2.0f) {
+        float lightValue = filterVisibility(_335,int2(_177,_181),int2(_323&~7u,_326&~7u),_162,
+            tl_1_192,tl_1_96,tl_1_64,tl_1_128,tl_1_160,tl_0_3520,_914,saturate(asfloat(_5349)));
+        float spreadTune = smoothstep(2.0f,7.0f,radiusAt(_335));
+        float t = _4913 ? 1.0f : spreadTune;
+        _5349 = asuint(saturate(lerp(saturate(asfloat(_5349)),lightValue,t)));
+    }
     float _5355 = 0.5f + asfloat(_1102 ? (_4850 ? _1074 : (_1102 ? asuint((_4837 || (_4843 == 0.0f)) ? 0.0f : _4844) : _4805)) : _4805);
     uint _5369 = _1102 ? ((_925 ? false : (0.0f == asfloat(_4824))) ? 0u : (_1102 ? uint(asfloat(_1102 ? asuint(_5355) : _5349)) : _5349)) : _5349;
     uint _5377 = ((_1102 ? uint(asfloat(_1102 ? asuint(mad(63.0f, asfloat(_1102 ? asuint(sqrt(asfloat(_5349))) : _5303), 0.5f)) : _5303)) : _5303) << 2u) | (_1102 ? ((3u < _5369) ? 3u : _5369) : _5349);

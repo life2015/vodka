@@ -31,6 +31,8 @@ To keep launcher settings beside the executable, create an empty file named `vod
 
 New installations follow the Windows display language. Choose **Settings → Game & Paths → Launcher Language** to switch languages or return to **System Default**. This setting only changes the launcher. The game has its own text and subtitle setting.
 
+Testing a wired DualSense or DualSense Edge on Windows? Follow the [USB feedback guide](docs/dualsense.md) to check audio routing, test the triggers and grips, and adjust the controller speaker.
+
 With multiple controllers connected, Auto checks for duplicate input from remapping software. This can delay PlayStation buttons and triggers by about 16 ms. Two simultaneous button presses on different controllers can look like a duplicate.
 
 If a PlayStation controller does not respond, install **SDL3** under **Runtimes** and choose **SDL** under **Settings → Controls → DualSense Controller → PlayStation input**. Restart the game. **Native** gives the controller priority and pauses other controllers while it reports input. **Auto** respects your existing environment overrides. Switching input modes keeps your saved trigger and vibration preferences.
@@ -59,6 +61,15 @@ Turn on HDR in Windows, enable **HDR10** in **Settings → Graphics**, then rest
 - **HDR HUD brightness** (`hdr_paper_white`) sets the brightness of the HUD, menus and overlays. Choose 80, 100, 120, 150 (default), 180, 203, 250, 300, 400 or 500 nits. Direct `vodka.exe` launches also accept `LARP_HDR_PAPER_WHITE` from 80 to 500. The launcher clears this variable, so use the slider when launching from there.
 
 If the picture starts dim, change an HDR picture value in F10 and change it back. The game normally gets a one-frame black level adjustment shortly after the world appears to refresh its HDR settings. Set `LARP_HDR_REFRESH=0` to disable this startup workaround for troubleshooting.
+
+### HDR
+
+Turn on HDR in Windows, then turn on **HDR10** in **Settings → Graphics** and restart the game. The four sliders below it adjust the HDR picture. They are also in **F10 → Picture**, where changes apply right away. **Default** keeps the game's own value.
+
+- **HDR peak brightness** (`hdr_peak_brightness`, 400 to 4000 nits): the brightest highlights. Set it to your display's peak brightness. The game's default is 1000.
+- **HDR black level** (`hdr_black_level`, 0 to 100): lower values give deeper blacks. The game's default is 50.
+- **HDR brightness** (`hdr_brightness`, 0 to 100): overall picture brightness. Highlights stay under the peak brightness. The game's default is 50.
+- **HDR HUD brightness** (`hdr_paper_white`, 80 to 500 nits, or `LARP_HDR_PAPER_WHITE`): the HUD, the game's menus and the F9 and F10 overlays. The default is 150. Cached overlays refresh when this value changes.
 
 ### Linux launcher
 

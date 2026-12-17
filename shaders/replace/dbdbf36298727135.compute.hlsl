@@ -82,8 +82,6 @@ struct SPIRV_Cross_Input
     uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
-groupshared uint _77[640];
-
 // view_shifts (t253 space1), table_cbv and spvTextureSize come with the include.
 #include "trace_shadow_rays.hlsli"
 
@@ -98,6 +96,14 @@ float2 spvUnpackHalf2x16(uint value)
     return f16tof32(uint2(value & 0xffff, value >> 16));
 }
 
+uint localAngularTap(uint seed, uint tap) {
+    uint x=seed&255u, y=(seed>>8u)&255u;
+    uint high=seed&0xffff0000u;
+    if(tap==0u) return seed^65535u;
+    if(tap==1u) return high|(255u-y)|(x<<8u);
+    if(tap==2u) return high|y|((255u-x)<<8u);
+    return seed;
+}
 void comp_main()
 {
     uint4 _90 = asuint(_69_m0[1u]);
@@ -1947,6 +1953,8 @@ void comp_main()
                 }
                 else
                 {
+                    float lightSum=0.0f; uint lightCount=0u;
+                    [loop] for(uint lt=0u; lt<4u; ++lt) {
                     uint _2229 = asuint(asfloat(table_lists.Load<uint>((min((((_110 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                     uint _2230 = min(_2229, 999999u);
                     uint _2239 = asuint(asfloat(view_shifts.Load<uint>((min((min(_2229, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
@@ -1971,6 +1979,7 @@ void comp_main()
                     uint _2343 = _2325 + _2254;
                     uint _2351 = asuint(asfloat(heap_ByteAddressBuffer(_2245).Load<uint>((min(((_2343 < _2254) ? _2325 : _2343), 2147483584u) >> 2u) * 4 + 0)));
                     uint _2355 = asuint(heap_Buffer_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_110 + 1312u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u)).Load(min(((((_378 << 13u) & 114688u) | (16256u & (uint(_796) << 7u))) | (127u & uint(_553))), 134217727u)).x);
+                    _2355 = localAngularTap(_2355, lt);
                     uint _2356 = _2342 + _2239;
                     bool _2364 = 1u == (3u & _586);
                     uint _2365 = _2364 ? 0u : asuint(_2271);
@@ -2040,6 +2049,13 @@ void comp_main()
                     float2 _2544 = spvUnpackHalf2x16((_2283 >> 16u) & 65535u);
                     float _2545 = _2544.x;
                     float _2552 = (((1008981770u | _2522) & 2147483647u) == 0u) ? asfloat(1008981770u & _2522) : max(0.00999999977648258209228515625f, _2521);
+                    // Preserve small lights. Bound only excessive search extent in the ray sample.
+                    float projectedUnit=abs(_219.x * _1139);
+                    float majorRadius=max(_2480, _2552);
+                    if(isfinite(projectedUnit) && projectedUnit>1e-7f && majorRadius>0.0f){
+                        float ratio=clamp(projectedUnit*12.0f/majorRadius,0.12f,1.0f);
+                        _2480*=ratio; _2552*=ratio;
+                    }
                     uint _2553 = _2216 >> 30u;
                     float _2563 = (((_2539 | _2455) & 2147483647u) == 0u) ? asfloat(_2539 & _2455) : max(_2538, asfloat(_2455));
                     uint _2564 = asuint(_2563);
@@ -4134,6 +4150,10 @@ void comp_main()
                     _35856 = _35855;
                     _36541 = _36540;
                     _36562 = _36561;
+                        float vTap=asfloat(_35821);
+                        if(isfinite(vTap)&&vTap>=0.0f&&vTap<=1.0f) { lightSum+=vTap; ++lightCount; }
+                    }
+                    if(lightCount==4u) _35821=asuint(saturate(lightSum*0.2500000f));
                 }
                 _17424 = _35786;
                 _17425 = _35793;
@@ -6051,6 +6071,8 @@ void comp_main()
                         }
                         else
                         {
+                            float lightSum=0.0f; uint lightCount=0u;
+                            [loop] for(uint lt=0u; lt<4u; ++lt) {
                             uint _19674 = asuint(asfloat(table_lists.Load<uint>((min((((_110 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                             uint _19675 = min(_19674, 999999u);
                             uint _19684 = asuint(asfloat(view_shifts.Load<uint>((min((min(_19674, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
@@ -6072,6 +6094,7 @@ void comp_main()
                             uint _19774 = (_264 << 3u) | 4u;
                             float _19775 = 0.5f * _18464;
                             uint _19779 = asuint(heap_Buffer_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_110 + 1312u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u)).Load(min((((127u & uint(_17835)) | ((_378 << 13u) & 114688u)) | (16256u & (uint(_17836) << 7u))), 134217727u)).x);
+                            _19779 = localAngularTap(_19779, lt);
                             uint _19780 = _17489 + _19699;
                             uint _19788 = asuint(asfloat(heap_ByteAddressBuffer(_19690).Load<uint>((min(((_19780 < _19699) ? _17489 : _19780), 2147483584u) >> 2u) * 4 + 0)));
                             uint _19789 = _19774 + _19684;
@@ -6194,6 +6217,13 @@ void comp_main()
                             uint _20073 = asuint(_20072);
                             float _20080 = (((1008981770u | _20014) & 2147483647u) == 0u) ? asfloat(1008981770u & _20014) : max(0.00999999977648258209228515625f, _20013);
                             float _20087 = (((1008981770u | _20055) & 2147483647u) == 0u) ? asfloat(1008981770u & _20055) : max(0.00999999977648258209228515625f, _20054);
+                            // Preserve small lights. Bound only excessive search extent in the ray sample.
+                            float projectedUnit=abs(_219.x * _18464);
+                            float majorRadius=max(_20080, _20087);
+                            if(isfinite(projectedUnit) && projectedUnit>1e-7f && majorRadius>0.0f){
+                                float ratio=clamp(projectedUnit*12.0f/majorRadius,0.12f,1.0f);
+                                _20080*=ratio; _20087*=ratio;
+                            }
                             float _20088 = (-0.0f) - _20067;
                             float _20089 = _20041 * _20058;
                             float _20090 = _20089 + _20088;
@@ -7176,6 +7206,10 @@ void comp_main()
                             _35496 = _35495;
                             _36551 = _36550;
                             _36659 = _36658;
+                                float vTap=asfloat(_35496);
+                                if(isfinite(vTap)&&vTap>=0.0f&&vTap<=1.0f) { lightSum+=vTap; ++lightCount; }
+                            }
+                            if(lightCount==4u) _35496=asuint(saturate(lightSum*0.2500000f));
                         }
                         _35465 = _35464;
                         _35473 = _35472;
@@ -7812,7 +7846,7 @@ void comp_main()
                             float _31599 = asfloat(_30782) - _31598;
                             uint _31605 = 1077936128u | _31596;
                             uint _31612 = _31593 ? asuint(((_31605 & 2147483647u) == 0u) ? asfloat(_31605) : min(3.0f, asfloat(_31596))) : (_31586 ? 1065353216u : _31254);
-                            float _31614 = 1.0f / asfloat(_31612);
+                            float _31614 = max(1.0000f, 1.0f / asfloat(_31612)); // Bound temporal feedback for valid, measured samples.
                             _31622 = _31593 ? 0u : _31285;
                             _31623 = _31583;
                             _31624 = _31612;
@@ -8139,7 +8173,7 @@ void comp_main()
                             float _32466 = asfloat(_31839) - _32465;
                             uint _32472 = 1077936128u | _32463;
                             uint _32478 = _32460 ? asuint(((_32472 & 2147483647u) == 0u) ? asfloat(_32472) : min(3.0f, asfloat(_32463))) : (_32453 ? 1065353216u : _32121);
-                            float _32480 = 1.0f / asfloat(_32478);
+                            float _32480 = max(1.0000f, 1.0f / asfloat(_32478)); // Bound temporal feedback for valid, measured samples.
                             _32488 = asuint(_32427);
                             _32489 = _32460 ? asuint(mad(asfloat(_32460 ? asuint(_32480) : _32454), asfloat(_32460 ? asuint(_32466) : asuint(_32441)), _32465)) : _32454;
                             _32490 = _32460 ? 0u : _32149;
@@ -8262,6 +8296,7 @@ void comp_main()
                 float _33353 = min(_33352, 0.0f);
                 uint _33362 = uint(((_33351 & 2147483647u) > 2139095040u) ? min(_33353, 64.0f) : max(_33353, min(max(_33352, 0.0f), 64.0f)));
                 heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_33362).xxxx;
+                uint tile_entry = 0u;
                 if (0u == ((_104 << 2u) + _101))
                 {
                     uint _33379 = min((((_106 + 384u) >> 5u) << 2u), 2147483584u);
@@ -8409,19 +8444,20 @@ void comp_main()
                     bool _33646 = 4294967295u != _33607;
                     uint _33647 = 256u + _33607;
                     uint _33649 = _33646 ? _33647 : _33228;
-                    _77[512u] = _33649;
+                    tile_entry = _33649;
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_33649).xxxx;
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 544u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_33646 ? _33647 : _33231).xxxx;
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_330).xxxx;
                 }
+                uint atlas_entry = shadow_rays_tile_entry(tile_entry, 0u);
                 float _33660 = float(_33228);
                 uint _33665 = min((((_106 + 576u) >> 5u) << 2u), 2147483584u);
                 float _33668 = 0.0039215688593685626983642578125f * _33660;
                 uint _33675 = min((((_106 + 608u) >> 5u) << 2u), 2147483584u);
                 float _33676 = 0.5f + float(_33231);
                 uint _33678 = uint(_33676);
-                uint _33683 = 4294967040u + _77[512u];
-                bool _33689 = (255u < _77[512u]) ? (!(_963 > _33683)) : true;
+                uint _33683 = 4294967040u + atlas_entry;
+                bool _33689 = (255u < atlas_entry) ? (!(_963 > _33683)) : true;
                 if (!_33689)
                 {
                     uint _33694 = asuint(asfloat(table_lists.Load<uint>((_117 >> 2u) * 4 + 0)));

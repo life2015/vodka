@@ -186,7 +186,7 @@ test('switching HDR off confirms Off, the label of the switch position', () => {
 })
 
 test('HDR controls remain gated and use the runtime choices in the split renderer', () => {
-  const app = launcher(nvidia, { hdr: 'default' })
+  const app = launcher(nvidia, { hdr: 'default', hdr_tonemap: 'renodx' })
   Object.assign(app, {
     config: { launch: {} }, fovSlider, percentageKeys,
     t: (text, ...args) => text.replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)])),
@@ -196,6 +196,8 @@ test('HDR controls remain gated and use the runtime choices in the split rendere
     ['hdr_black_level', ['0', '5', '10'], '5'],
     ['hdr_brightness', ['0', '50', '100'], '50'],
     ['hdr_paper_white', ['80', '200', '400'], '200 nits'],
+    ['hdr_game_nits', ['150', '203', '250'], '203 nits'],
+    ['hdr_exposure', ['0.95', '1.0', '1.05'], '1.0'],
   ]) {
     app.definitions.set(key, { choices, defaultDetail: choices[1] })
     for (const hdr of ['default', 'off', 'on']) {
@@ -208,6 +210,13 @@ test('HDR controls remain gated and use the runtime choices in the split rendere
     assert.equal(reset.text, `Auto (${expected})`)
     assert.equal(app.formatSliderReadout(key, choices[0]).index, 1)
   }
+  app.values.hdr_tonemap = 'off'
+  assert.equal(app.getFieldDimState('hdr_game_nits').disabled, true)
+  assert.equal(app.getFieldDimState('hdr_paper_white').disabled, false)
+  app.values.hdr_tonemap = 'psychov-22'
+  assert.equal(app.getFieldDimState('hdr_game_nits').disabled, false)
+  app.values.hdr = 'off'
+  assert.equal(app.getFieldDimState('hdr_tonemap').disabled, true)
 })
 
 test('save feedback follows non-default option labels and retains ordinary Auto labels', () => {

@@ -1045,15 +1045,6 @@ pub(crate) fn take_for_framewarp() -> Option<crate::framewarp::WarpFrameInputs> 
     })
 }
 
-/// Warped HUDless texture produced inside `streamline_frame` when Frame Warp is
-/// active alongside DLSS FG / MFG-Unlocker, consumed immediately by `host::present`
-/// so Streamline's `HUDLessColor` tag and the swapchain backbuffer stay identical.
-static SL_WARPED: Mutex<Option<ID3D12Resource>> = Mutex::new(None);
-
-pub(crate) fn take_streamline_warped() -> Option<ID3D12Resource> {
-    held(&SL_WARPED).take()
-}
-
 /// The state our input copies rest in between lists.
 pub(crate) const XEFG_INPUT_STATE: D3D12_RESOURCE_STATES = INPUT_REST;
 
@@ -1319,11 +1310,16 @@ impl Show {
 }
 
 fn focused_window(swap_chain: &IDXGISwapChain3) -> bool {
+    window_focus(swap_chain).unwrap_or(true)
+}
+
+// The re-arm policy treats an unknown foreground as focused. Diagnostics keep it distinct.
+fn window_focus(swap_chain: &IDXGISwapChain3) -> Option<bool> {
     // SAFETY: query the live chain and compare window handles without taking focus.
     unsafe {
-        swap_chain.GetHwnd().ok().is_none_or(|hwnd| {
+        swap_chain.GetHwnd().ok().and_then(|hwnd| {
             let fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
-            fg.0.is_null() || fg == hwnd
+            (!fg.0.is_null()).then_some(fg == hwnd)
         })
     }
 }
@@ -1344,6 +1340,11 @@ struct Presenting {
     /// What a feature that could not be made was asked for: not asked again.
     refused: Option<Made>,
     warp_field: Option<crate::framewarp::field::Field>,
+    last_layout: Option<crate::hud::Layout>,
+    // The alpha texture is written and tagged (OnlyValidNow) on one
+    // graphics queue. The next write cannot race the SDK's immediate copy.
+    ui_alpha: Option<ID3D12Resource>,
+    ui_refused: bool,
     field_refused: bool,
     stretched: Option<(ID3D12Resource, [u32; 2], i32)>,
     /// Things lists of ours name, each until our fence passes its value.
@@ -1384,6 +1385,9 @@ impl Presenting {
             feature: None,
             refused: None,
             warp_field: None,
+            last_layout: None,
+            ui_alpha: None,
+            ui_refused: false,
             field_refused: false,
             stretched: None,
             retiring: Vec::new(),
@@ -1417,6 +1421,9 @@ impl Presenting {
         self.pictures = None;
         self.warp_field = None;
         self.stretched = None;
+        self.ui_alpha = None;
+        self.last_layout = None;
+        self.ui_refused = false;
     }
 
     fn resize_ready(&mut self, done: Finished) {
@@ -1902,10 +1909,10 @@ pub(crate) fn present(
     window: [u32; 2],
     format: DXGI_FORMAT,
     plain: bool,
+    hud: &mut crate::hud::Frame,
 ) -> bool {
     let arrival = Instant::now();
     crate::framewarp::finish_direct(host);
-    *held(&SL_WARPED) = None;
     if crate::xefg::presents() {
         return false;
     }
@@ -1925,7 +1932,8 @@ pub(crate) fn present(
     }
     if next != Some(Generator::Dlss)
         && let Some(side) = held(&SL_SIDE).as_mut()
-        && (!side.retiring.is_empty() || side.pictures.is_some() || side.stretched.is_some() || side.warp_field.is_some())
+        && (!side.retiring.is_empty() || side.pictures.is_some() || side.stretched.is_some() || side.warp_field.is_some()
+            || side.ui_alpha.is_some() || side.last_layout.is_some())
         && side.reap() >= side.sent
     {
         side.release_images();
@@ -1935,7 +1943,7 @@ pub(crate) fn present(
         return false;
     }
     if target.0 == Generator::Dlss {
-        return streamline_frame(host, swap_chain, shown, over, size, window, format, plain, target.1);
+        return streamline_frame(host, swap_chain, shown, over, size, window, format, plain, target.1, hud);
     }
     let mut presenting = held(&PRESENTING);
     tracing::trace!(?arrival, acquired = ?Instant::now(), "FSR title presenter lock");
@@ -2187,6 +2195,14 @@ static SL_SIDE: Mutex<Option<Presenting>> = Mutex::new(None);
 // per byte. F10 can read a single snapshot without another SDK call or lock.
 static SL_PRESENTS: AtomicU64 = AtomicU64::new(0);
 
+/// Eight complete, consecutive presents at 3x. A request or the temporary
+/// estimate during a focus change does not qualify for input pacing.
+pub(crate) fn steady_triple() -> bool {
+    SL_PRESENTS.load(Relaxed) == 0x0303_0303_0303_0303
+        && generated_each() == 2
+        && running() == Some(Generator::Dlss)
+}
+
 // Streamline reports the preceding present. Clear the old history on a
 // reset and discard the reset present itself when its count arrives.
 fn continuous_interval(skip_previous: &AtomicBool, reset: bool) -> bool {
@@ -2233,17 +2249,8 @@ fn streamline_off() {
     tracing::info!("DLSS frame generation: off; the title's frames are presented as they are");
 }
 
-/// The HUD-less picture for Streamline where the title's picture is
-/// stretched to the window: a render target of the window's size and
-/// format, in [`PICTURE_REST`] between uses, made again when either changes.
-fn sl_stretched(side: &mut Presenting, window: [u32; 2], format: DXGI_FORMAT) -> Option<ID3D12Resource> {
-    let made = &mut side.stretched;
-    if let Some((t, w, f)) = made.as_ref()
-        && *w == window
-        && *f == format.0
-    {
-        return Some(t.clone());
-    }
+/// A full-size shader-readable target for the presenter's graphics queue.
+fn present_target(window: [u32; 2], format: DXGI_FORMAT) -> Option<ID3D12Resource> {
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Width: u64::from(window[0]),
@@ -2255,7 +2262,21 @@ fn sl_stretched(side: &mut Presenting, window: [u32; 2], format: DXGI_FORMAT) ->
         Flags: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
         ..Default::default()
     };
-    let t = texture(&desc, PICTURE_REST)?;
+    texture(&desc, PICTURE_REST)
+}
+
+/// The HUD-less picture for Streamline where the title's picture is
+/// stretched to the window: a render target of the window's size and
+/// format, in [`PICTURE_REST`] between uses, made again when either changes.
+fn sl_stretched(side: &mut Presenting, window: [u32; 2], format: DXGI_FORMAT) -> Option<ID3D12Resource> {
+    let made = &mut side.stretched;
+    if let Some((t, w, f)) = made.as_ref()
+        && *w == window
+        && *f == format.0
+    {
+        return Some(t.clone());
+    }
+    let t = present_target(window, format)?;
     // The one made before may still be read by lists in flight.
     if let Some((old, _, _)) = made.replace((t.clone(), window, format.0)) {
         side.retire(Box::new(old));
@@ -2285,12 +2306,13 @@ fn streamline_frame(
     host: &Host,
     swap_chain: &IDXGISwapChain3,
     shown: &crate::resource::HostTexture,
-    _over: &[Over],
+    over: &[Over],
     size: [u32; 2],
     window: [u32; 2],
     format: DXGI_FORMAT,
     plain: bool,
     count: u32,
+    hud: &mut crate::hud::Frame,
 ) -> bool {
     let _zone = larp_tracy::zone!("frame generation: Streamline's inputs");
     if running() != Some(Generator::Dlss) {
@@ -2347,13 +2369,14 @@ fn streamline_frame(
     }
     // Track window focus so Alt-Tabbing never permanently exhausts SL_STUCK_TRIES
     // and regaining focus immediately re-arms Streamline DLSS-G.
-    let focused = focused_window(swap_chain);
+    let fg_window = window_focus(swap_chain);
+    let focused = fg_window.unwrap_or(true);
     static WAS_FOCUSED: AtomicBool = AtomicBool::new(true);
     let focus_regained = focused && !WAS_FOCUSED.swap(true, Relaxed);
     if !focused {
         WAS_FOCUSED.store(false, Relaxed);
     }
-    if focus_regained {
+    if focus_regained || hud.layout.changed(side.as_ref().and_then(|p| p.last_layout)) {
         *earlier = None;
     }
     let [right, up, forward, position] = view.axes();
@@ -2393,19 +2416,49 @@ fn streamline_frame(
     // before its interface planes and our panel go over it (a copy where it
     // has the window's size, drawn stretched where not). With it DLSS-G
     // leaves the interface and the panel out of what it moves.
-    let hudless: Option<ID3D12Resource> = if size == window {
+    // Do not describe a frame with missing UI provenance as HUD-free.
+    // The normal presentation and DLSS multiplier remain available.
+    let hudless: Option<ID3D12Resource> = if !hud.layout.can_warp() {
+        None
+    } else if size == window {
         p.pictures_for(size, format, 0, &[]).map(|pictures| pictures.kept.clone())
     } else {
         sl_stretched(p, window, format)
     };
     let stretch = size != window;
+    p.last_layout = Some(hud.layout);
+    let request = crate::hud::UiInput::for_frame(
+        crate::hud::requested(), hud.layout,
+        hudless.is_some() && !stretch && over.len() == 1 && !p.ui_refused,
+        format,
+    );
+    let alpha = request.and_then(|_| {
+        if p.ui_alpha.is_none() {
+            p.ui_alpha = present_target(window, crate::planes::ALPHA_FORMAT);
+            if p.ui_alpha.is_none() {
+                p.ui_refused = true;
+                tracing::warn!("DLSS HUD: alpha allocation failed; keeping split HUD only until resize");
+            }
+        }
+        p.ui_alpha.clone()
+    });
+    if alpha.is_some() {
+        hud.panels = Some(if crate::overlay::shown() {
+            crate::overlay::snapshot(host, format, window[0], window[1])
+        } else {
+            crate::overlay::Batch::default()
+        });
+    }
+    let mut alpha_recorded = false;
     let mut tagged = false;
     let mut warped_for_present: Option<ID3D12Resource> = None;
     let path = crate::framewarp::generation_path(p.field_refused);
     if crate::framewarp::active() {
         // Say why no warp is recorded under DLSS-G; a recorded one says its own.
         use crate::framewarp::{WarpState, note};
-        if hudless.is_some() && stretch {
+        if !hud.layout.can_warp() {
+            note(WarpState::WaitingUi);
+        } else if hudless.is_some() && stretch {
             note(WarpState::Stretched);
         } else if path.is_none() {
             note(if p.field_refused { WarpState::FieldRefused } else { WarpState::BlockedByFg });
@@ -2490,6 +2543,18 @@ fn streamline_frame(
                 }
             }
         }
+        if let (Some(mask), Some(panels), [(ui, viewed)]) = (&alpha, hud.panels.as_ref(), over) {
+            let (read, unread) = crate::barriers::bracket(ui, crate::barriers::ACCESS_SHADER_RESOURCE);
+            // SAFETY: this list reads the current UI in its bracketed state
+            // and returns both resources to their expected layouts before tagging.
+            unsafe {
+                crate::barriers::record_textures(list, &read);
+                list.ResourceBarrier(&[transition(mask, PICTURE_REST, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+                alpha_recorded = crate::planes::record_alpha(host, list, mask, window, &ui.texture, *viewed, panels);
+                list.ResourceBarrier(&[transition(mask, D3D12_RESOURCE_STATE_RENDER_TARGET, PICTURE_REST)]);
+                crate::barriers::record_textures(list, &unread);
+            }
+        }
         let extent = |w: u32, h: u32| crate::streamline::Extent { top: 0, left: 0, width: w, height: h };
         tagged = crate::streamline::tag(
             frame,
@@ -2514,6 +2579,11 @@ fn streamline_frame(
                 state: crate::framewarp::field::REST.0 as u32,
                 extent: extent(f.size[0], f.size[1]),
             }),
+            alpha.as_ref().filter(|_| alpha_recorded).map(|mask| crate::streamline::Tag {
+                texture: mask,
+                state: PICTURE_REST.0 as u32,
+                extent: extent(window[0], window[1]),
+            }),
         );
     });
     work.bind_private(&p.fence, p.sent, ran);
@@ -2527,7 +2597,16 @@ fn streamline_frame(
     if work.output.is_some() || field_recorded {
         p.retire(Box::new((work, field.as_ref().filter(|_| field_recorded).cloned())));
     }
-    if field_failed || (field_recorded && !tagged) {
+    if ran && alpha.is_some() && (!alpha_recorded || !tagged) {
+        // A failure of the augmented tag set should not permanently disable
+        // the distortion field. Retry the original set on the next frame.
+        p.ui_refused = true;
+        tracing::warn!(alpha_recorded, tagged, "DLSS HUD: UI mask unavailable; reverting to split HUD until resize");
+    }
+    if let Some((ui, _)) = over.first().filter(|_| alpha.is_some()) {
+        p.retire(Box::new((alpha, ui.texture.clone())));
+    }
+    if field_failed || (field_recorded && !tagged && !alpha_recorded) {
         p.field_refused = true;
         crate::framewarp::note(crate::framewarp::WarpState::FieldRefused);
         tracing::warn!("frame warp: distortion field unavailable, leaving DLSS-G unwarped until resize");
@@ -2535,10 +2614,11 @@ fn streamline_frame(
         p.warp_field = field;
     }
     if !ran || !tagged {
-        *held(&SL_WARPED) = None;
         return off(&mut earlier, &FAILED[Generator::Dlss.index()], "tag_failed");
     }
-    *held(&SL_WARPED) = warped_for_present;
+    // Hand the exact tagged scene to this present. host::present composites
+    // this frame's native UI plane over it after the 3D rotation only.
+    hud.warped = warped_for_present;
     static REARM_GRACE: AtomicU32 = AtomicU32::new(0);
     const POST_REARM_GRACE: u32 = 5;
     static SKIP_PREVIOUS: AtomicBool = AtomicBool::new(false);
@@ -2573,7 +2653,7 @@ fn streamline_frame(
         );
         rearmed
     } else {
-        let Some(active) = crate::streamline::dlssg(true, count) else {
+        let Some(active) = crate::streamline::dlssg_with_ui(true, count, request.filter(|_| alpha_recorded)) else {
             return off(&mut earlier, &FAILED[Generator::Dlss.index()], "dlssg_on_failed");
         };
         active
@@ -2626,11 +2706,21 @@ fn streamline_frame(
         let mut last = held(&LAST);
         if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
             *last = Some(Instant::now());
+            let window_state = match fg_window {
+                Some(true) => "front",
+                Some(false) => "back",
+                None => "unknown",
+            };
             tracing::info!(
                 status = format_args!("{status:#x}"),
                 presented_each = presented,
                 most_generated = most,
                 hudless = has_hudless,
+                fg_window = %window_state,
+                hdr10 = crate::hdr::hdr_active(),
+                hud_layout = ?hud.layout,
+                ui_alpha = alpha_recorded,
+                ui_recomposition = crate::streamline::recomposition_set(),
                 "DLSS frame generation: running"
             );
         }
@@ -2728,7 +2818,6 @@ pub(crate) fn before_resize() {
         if let Some(p) = fsr.as_mut() { p.resize_ready(done[0]); }
         if let Some(p) = dlss.as_mut() { p.resize_ready(done[1]); }
     }
-    *held(&SL_WARPED) = None;
     *held(&SL_EARLIER) = None;
     crate::framewarp::clear_field_refused();
     if crate::streamline::active() && SL_EACH.load(Relaxed) != 0 {

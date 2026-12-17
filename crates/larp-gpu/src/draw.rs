@@ -6892,6 +6892,11 @@ impl State {
                 // SAFETY: an open list; `count` slots inside the bound sampler heap.
                 unsafe { self.sent.set(list, compute, param, Arg::Table, handle) };
             }
+            if let Some((param, pq)) = stage.hdr_grade {
+                let words = crate::tonemap::constants(pq);
+                // SAFETY: host::build binds exactly WORDS DWORDs at this pixel parameter.
+                unsafe { self.sent.constants(list, compute, param, &words) };
+            }
             if let Some((param, dwords)) = stage.user_data {
                 let dwords = dwords as usize;
                 let mut stack_values = [0u32; 64];

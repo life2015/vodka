@@ -85,11 +85,12 @@ fn empty_config_has_the_windows_wire_defaults() {
             "dlssPreset": "default", "dlssInt8": "off", "rt": "hardware", "mipBias": null,
             "subrenderWorkers": 0, "lazyPipelines": false, "prepareMode": "full",
             "perfOverlay": false, "hidePipelineBanner": false, "autoMinimize": true,
-            "gameLanguage": "auto", "ultrawide": false, "disableNativeMods": false,
+            "gameLanguage": "auto", "policeCaptions": "wanted_only", "ultrawide": false, "disableNativeMods": false,
             "allowTearing": true, "vsync": false, "asyncCompute": true,
             "weatherFix": false, "rainFix": false, "gpuCrashDiagnostics": false,
             "dsInput": "auto", "dsTriggers": true, "dsTriggerStrength": "strong",
-            "dsLightbar": "dynamic", "dsHaptics": true, "dstorageCacheGb": null,
+            "dsLightbar": "dynamic", "dsHaptics": true,
+            "dsHapticLevel": "original", "dsSpeakerLevel": "strong", "dstorageCacheGb": null,
             "useMfgUnlocker": true, "mfgUnlocker": ""
         }
     }"#,

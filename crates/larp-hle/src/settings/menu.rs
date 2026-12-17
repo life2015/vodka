@@ -180,6 +180,8 @@ pub(super) struct Menu {
 fn picture_page(key: &str) -> usize {
     match key {
         "hdr" | "hdr_peak_brightness" | "hdr_black_level" | "hdr_brightness" | "hdr_paper_white"
+        | "hdr_tonemap" | "hdr_game_nits" | "hdr_exposure" | "hdr_shadows"
+        | "hdr_highlights" | "hdr_contrast" | "hdr_saturation" | "hdr_dither"
         | "gamma" | "first_person" | "first_person_fov" | "depth_of_field" | "vignette"
         | "aim_vignette" | "dark_edges" | "heat_haze" | "motion_blur" | "motion_blur_limit"
         | "motion_blur_scale" | "scaling_mode" | "taa" | "sync_interval" | "rain_fix"
@@ -1227,6 +1229,8 @@ mod tests {
             "hdr", "hdr_peak_brightness", "hdr_black_level", "hdr_brightness", "hdr_paper_white",
         ]));
         for key in [
+            "hdr_tonemap", "hdr_game_nits", "hdr_exposure", "hdr_shadows",
+            "hdr_highlights", "hdr_contrast", "hdr_saturation", "hdr_dither",
             "gamma", "first_person", "first_person_fov", "depth_of_field", "vignette",
             "aim_vignette", "dark_edges", "heat_haze", "motion_blur", "motion_blur_limit",
             "motion_blur_scale", "scaling_mode", "taa", "sync_interval", "rain_fix",
@@ -1297,11 +1301,25 @@ mod tests {
         act_on(&mut s, NEXT_PAGE);
         show(&mut s);
         assert_eq!(s.menu.page, HDR_FX_PAGE);
-        assert!(s.menu.slider.is_some());
         let row = on_page(&s, HDR_FX_PAGE)
             .iter()
             .position(|&i| s.opts[i].def.target == Target::FirstPersonFov)
             .unwrap();
+        // The extended HDR controls put FOV below the initial viewport.
+        // Check exactly when the slider starts accepting mouse input.
+        assert!(row >= VISIBLE);
+        assert!(s.menu.slider.is_none());
+        for cursor in 1..=row {
+            act_on(&mut s, DOWN);
+            show(&mut s);
+            let top = s.menu.top[HDR_FX_PAGE];
+            assert_eq!(s.menu.cursor[HDR_FX_PAGE], cursor);
+            assert_eq!(s.menu.slider.is_some(), (top..top + VISIBLE).contains(&row));
+        }
+        assert!(s.menu.slider.is_some());
+        for _ in 0..row {
+            act_on(&mut s, UP);
+        }
         // Wrapping to the last row scrolls the slider out of mouse reach.
         act_on(&mut s, UP);
         show(&mut s);

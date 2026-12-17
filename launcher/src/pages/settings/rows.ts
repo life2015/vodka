@@ -1,7 +1,7 @@
 import { renderPins } from '../../runner-settings'
 import {
   advancedEngineFields, advancedGroup, advancedGroups, advancedOverrideFields,
-  gameTabLaunchFields, gameTabPathKeys, icons,
+  gameTabLaunchFields, gameTabPathKeys, hdrFineFields, icons,
 } from '../../controls'
 import { LAUNCHER_LANGUAGES, t } from '../../i18n'
 import {
@@ -151,6 +151,15 @@ function group(label: string, contents: string): string {
 
 export function renderSection(section: Section, filtering: boolean): string {
   switch (section.id) {
+    case 'graphics': {
+      if (filtering) return fields(section.keys)
+      const start = section.keys.indexOf(hdrFineFields[0])
+      if (start === -1) return fields(section.keys)
+      const expanded = document.querySelector('details.hdr-fine[open]') ? ' open' : ''
+      return fields(section.keys.slice(0, start))
+        + `<details class="hdr-fine"${expanded}><summary>${tx('HDR fine tuning')}</summary>${fields(hdrFineFields)}</details>`
+        + fields(section.keys.slice(start + hdrFineFields.length))
+    }
     case 'upscaling':
       return (filtering ? '' : renderUpscalingPreset() + renderDlssRuntimeCallouts()) + fields(section.keys)
     case 'keybinds':

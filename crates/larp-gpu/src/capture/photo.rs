@@ -124,7 +124,7 @@ impl PhotoFrame {
     }
 }
 
-fn photo_pixel(format: DXGI_FORMAT, p: &[u8], pq: Option<&[f32; 1024]>) -> [u8; 3] {
+pub(super) fn photo_pixel(format: DXGI_FORMAT, p: &[u8], pq: Option<&[f32; 1024]>) -> [u8; 3] {
     match format {
         DXGI_FORMAT_R10G10B10A2_UNORM => {
             let word = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
@@ -150,7 +150,7 @@ fn photo_pixel(format: DXGI_FORMAT, p: &[u8], pq: Option<&[f32; 1024]>) -> [u8; 
     }
 }
 
-fn pq_table(paper_white: f32) -> [f32; 1024] {
+pub(super) fn pq_table(paper_white: f32) -> [f32; 1024] {
     std::array::from_fn(|i| {
         let p = (i as f32 / 1023.0).powf(1.0 / 78.84375);
         ((p - 0.8359375).max(0.0) / (18.851_563 - 18.6875 * p)).powf(1.0 / 0.1593017578125)

@@ -80,6 +80,10 @@ export interface LaunchFieldMeta {
 
 const pairChoices = (...values: string[]): [string, string][] => values.map(v => [v, v])
 
+export const padLevelChoices: [import('./types').PadLevel, string][] = [
+  ['gentle', 'Gentle'], ['original', 'Original'], ['boost', 'Boost'], ['strong', 'Strong'], ['max', 'Extra strong'],
+]
+
 export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'console',
@@ -160,6 +164,20 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'dsHapticLevel',
+    label: 'Grip haptics',
+    description: 'Adjusts both grips independently of the triggers. Applies on the next launch.',
+    control: 'select',
+    choices: padLevelChoices,
+  },
+  {
+    key: 'dsSpeakerLevel',
+    label: 'Controller speaker volume',
+    description: 'Applies on the next launch. Windows volume stays unchanged.',
+    control: 'select',
+    choices: padLevelChoices,
+  },
+  {
     key: 'ultrawide',
     label: 'Ultrawide',
     description: '',
@@ -197,6 +215,18 @@ export const launchFields: LaunchFieldMeta[] = [
       ['ko-KR', '한국어'],
       ['zh-CN', '简体中文'],
       ['zh-TW', '繁體中文'],
+    ],
+  },
+  {
+    key: 'policeCaptions',
+    label: 'Police radio subtitles',
+    description: 'Controls LeonidaSub captions only. Dispatch intel stays visible. Applies on the next launch.',
+    control: 'select',
+    choices: [
+      ['all', 'All calls'],
+      ['wanted_only', 'Only when wanted'],
+      ['wanted_or_speaker', 'When wanted or on the controller speaker'],
+      ['off', 'Off'],
     ],
   },
   {
@@ -475,6 +505,14 @@ export const graphicsTabFields: string[] = [
   'hdr_black_level',
   'hdr_brightness',
   'hdr_paper_white',
+  'hdr_tonemap',
+  'hdr_game_nits',
+  'hdr_exposure',
+  'hdr_shadows',
+  'hdr_highlights',
+  'hdr_contrast',
+  'hdr_saturation',
+  'hdr_dither',
   'resolution',
   'ultrawide',
   'allowTearing',
@@ -487,11 +525,15 @@ export const graphicsTabFields: string[] = [
   'hidePipelineBanner',
 ]
 
-/** HDR picture sliders, used only while HDR10 is on. The first and last are in nits. */
-export const hdrSliderFields: string[] = ['hdr_peak_brightness', 'hdr_black_level', 'hdr_brightness', 'hdr_paper_white']
+/** Slider values follow the runtime's choice lists, including the zero reset position. */
+export const hdrSliderFields: string[] = ['hdr_peak_brightness', 'hdr_black_level', 'hdr_brightness', 'hdr_paper_white',
+  'hdr_game_nits', 'hdr_exposure', 'hdr_shadows', 'hdr_highlights', 'hdr_contrast', 'hdr_saturation', 'hdr_dither']
+export const hdrFineFields = ['hdr_exposure', 'hdr_shadows', 'hdr_highlights', 'hdr_contrast', 'hdr_saturation', 'hdr_dither']
 
 /** Controller settings. */
-export const dualsenseFields: string[] = ['dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
+export const dualsenseFields: string[] = [
+  'dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics', 'dsHapticLevel', 'dsSpeakerLevel',
+]
 
 /** Response of each controller stick (applied live). */
 export const stickFields: string[] = [
@@ -533,7 +575,7 @@ export const upscalingTabFields: string[] = [
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
-export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix', 'rain_fix']
+export const gameTabLaunchFields: string[] = ['gameLanguage', 'policeCaptions', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix', 'rain_fix']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
@@ -569,6 +611,14 @@ export const friendlyDescriptions: Record<string, string> = {
   hdr_black_level: 'Lower gives deeper blacks. Raise it if shadows lose detail.',
   hdr_brightness: 'Overall brightness of the picture in HDR.',
   hdr_paper_white: 'Brightness of the HUD, menus and overlays in HDR.',
+  hdr_tonemap: 'Map lighting before the HUD. Choose Off to use game HDR.',
+  hdr_game_nits: '203 nits is a starting point for diffuse white. The HUD is separate.',
+  hdr_exposure: '1.0 is neutral.',
+  hdr_shadows: '1.0 is neutral.',
+  hdr_highlights: '1.0 is neutral.',
+  hdr_contrast: '1.0 is neutral.',
+  hdr_saturation: '1.0 is neutral.',
+  hdr_dither: 'Use 0 to disable extra dithering.',
   resolution: '',
   frame_rate: '',
   upscaler: '',
